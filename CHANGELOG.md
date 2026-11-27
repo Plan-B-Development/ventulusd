@@ -7,6 +7,16 @@ rename. Version numbers carry on from Control-OFC.
 
 ### Fixed
 
+- **An MSI pump on the kernel's own `nct6683` driver is protected as a pump.** Linux 7.5
+  will make the NCT6687D-R's fan headers writable under the in-kernel driver, which
+  publishes no fan labels, so the daemon would have treated the pump header as an
+  unclassified fan that could be stopped. An unlabelled `nct6687` header now follows the
+  layout the kernel documents. `pwm2` is the pump: never stopped, held at the pump floor,
+  and watched for stalls. `pwm1` is the CPU fan, held at the 30 % CPU floor in a profile.
+  The system channels stay unclassified. Real driver labels (the out-of-tree `nct6687d`)
+  and board-catalogue names still come first, and a role you assign still wins for
+  display.
+
 - **An IT8613E counts as supported by the kernel's own `it87` from Linux 7.4.** The
   chip reached mainline in 7.4. On 7.4 or later (release candidates included), the
   hardware diagnostics no longer report it as needing the out-of-tree driver. On older

@@ -837,6 +837,50 @@ mod tests {
         assert!(headers[0].is_aio);
     }
 
+    /// DEC-510: discovery classifies an unlabelled `nct6687` (the in-kernel
+    /// `nct6683` on an MSI board) by the documented layout, and nct6687d's own
+    /// labels (read from `fanN_label`) as labels.
+    #[test]
+    fn discovery_gives_an_unlabelled_nct6687_its_documented_cpu_and_pump() {
+        use crate::hwmon::roles::{HeaderRole, RoleSource};
+        let tmp = tempfile::tempdir().unwrap();
+        create_pwm_fixture(
+            tmp.path(),
+            "hwmon2",
+            "nct6687",
+            &[
+                (1, None, true, true),
+                (2, None, true, true),
+                (11, None, true, true),
+            ],
+        );
+        let headers = discover_pwm_headers(tmp.path(), &BoardContext::default()).unwrap();
+        let role = |idx: u8| {
+            let h = headers.iter().find(|h| h.pwm_index == idx).unwrap();
+            assert_eq!(h.label, format!("pwm{idx}"), "precondition: no label file");
+            (h.role, h.role_source)
+        };
+        assert_eq!(role(1), (HeaderRole::CpuFan, RoleSource::ChipMapping));
+        assert_eq!(role(2), (HeaderRole::Pump, RoleSource::ChipMapping));
+        assert_eq!(role(11), (HeaderRole::Unknown, RoleSource::None));
+
+        let labelled = tempfile::tempdir().unwrap();
+        create_pwm_fixture(
+            labelled.path(),
+            "hwmon2",
+            "nct6687",
+            &[(2, Some("System Fan #1"), true, true)],
+        );
+        let headers = discover_pwm_headers(labelled.path(), &BoardContext::default()).unwrap();
+        // A real label, even one the role rules do not recognise, keeps the
+        // layout off the channel.
+        assert_eq!(headers[0].label, "System Fan #1", "precondition");
+        assert_eq!(
+            (headers[0].role, headers[0].role_source),
+            (HeaderRole::Unknown, RoleSource::None)
+        );
+    }
+
     // ── Board catalogue (DEC-500) ─────────────────────────────────────────
 
     const HOST_SIV: u32 = 0xA008_090A;

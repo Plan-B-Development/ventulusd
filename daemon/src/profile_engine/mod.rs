@@ -191,7 +191,10 @@ pub struct HeaderFacts {
     /// DEC-500: the header's board-catalogue name — set only where its driver
     /// publishes no label — carries a CPU/pump hint. DEC-252's "the daemon's own
     /// label" term for a header whose own label is a synthesised `pwmN`; read
-    /// by [`board_label_earns_hard_floor`].
+    /// by [`board_label_earns_hard_floor`]. DEC-510: also true where the
+    /// driver-documented layout names the header a CPU fan or pump
+    /// (`roles::chip_mapping_earns_hard_floor`), the same term for a board
+    /// whose names come from the driver's documentation.
     pub board_label_floors: bool,
 }
 

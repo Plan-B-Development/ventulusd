@@ -41,6 +41,12 @@
 //! A user assignment (`RoleSource::UserAssigned`) can raise a floor too. Every
 //! one of these is a union term — it can add a floor, never remove one.
 //!
+//! The **driver-documented layout** ([`documented_layout_role`], DEC-510) is the
+//! second such inference: an `nct6687` device whose driver publishes no labels
+//! (the in-kernel `nct6683` on an MSI board) has its CPU fan on pwm1 and its
+//! pump on pwm2, as the kernel documents. It reports `RoleSource::ChipMapping`
+//! and floors through the same header facts as the catalogue.
+//!
 //! # Ambiguity is not resolved by guessing
 //!
 //! `CPU_OPT` is the header an AIO pump most often lands on, and it is *also*
@@ -142,8 +148,9 @@ pub enum RoleSource {
     None,
     /// Inferred from the header's own `pwmN_label` / `fanN_label`.
     Label,
-    /// Inferred from the hwmon chip being a known liquid cooler, plus the
-    /// channel index.
+    /// Inferred from the chip plus the channel index: a known liquid cooler's
+    /// channel 1 is its pump, or a driver-documented header layout
+    /// ([`documented_layout_role`], DEC-510).
     ChipMapping,
     /// Inferred from the board catalogue's name for a header whose driver
     /// publishes no label (DEC-500): frankcrawford/it87's Gigabyte config for
@@ -214,7 +221,8 @@ fn role_from_label(label: &str) -> Option<HeaderRole> {
 /// and lives in `runtime.toml`. Callers overlay it with [`resolve_role`], which
 /// is the function every consumer should actually use.
 ///
-/// Precedence is **driver label, then board catalogue, then chip mapping**, and
+/// Precedence is **driver label, then board catalogue, then chip mapping** (a
+/// cooler's channels, then a driver-documented layout, DEC-510), and
 /// that ordering is load-bearing rather than arbitrary. A label is direct
 /// per-channel evidence; a chip mapping is a positional assumption ("channel 1
 /// of a cooler is the pump"). Where they disagree the label is both more
@@ -264,7 +272,54 @@ pub fn classify_header_role(
         };
     }
 
+    // DEC-510: a driver-documented layout, only where neither the driver nor
+    // the catalogue named the header — a real label or a catalogue name, even
+    // one these rules do not recognise, is evidence about this header and a
+    // positional layout never overrides it.
+    let catalogue_named = board_label.is_some_and(|n| !n.trim().is_empty());
+    if !has_real_label && !catalogue_named {
+        if let Some(role) = documented_layout_role(chip_name, pwm_index) {
+            return (role, RoleSource::ChipMapping);
+        }
+    }
+
     (HeaderRole::Unknown, RoleSource::None)
+}
+
+/// What a driver's documentation says a channel drives, for a chip whose driver
+/// publishes no labels (DEC-510). `None` for every channel it says nothing about.
+///
+/// [SAFETY] One entry: an `nct6687` hwmon device. The in-kernel `nct6683`
+/// registers an NCT6687D under that name, publishes no fan or pwm labels, and
+/// from Linux 7.5 makes the NCT6687D-R's headers writable on MSI boards; its
+/// documentation says "pwm1 and pwm2 control the CPU and pump fan headers"
+/// (`Documentation/hwmon/nct6683.rst`, hwmon-next "hwmon: (nct6683) Add fan
+/// control support for MSI boards with NCT6687D-R", read 2026-11-27). It binds
+/// an NCT6687D only for MSI customer ids unless forced, and the out-of-tree
+/// nct6687d, the other driver that names a device `nct6687`, labels the same
+/// two channels "CPU Fan" and "Pump Fan" in both of its register maps, so an
+/// unlabelled `nct6687` is MSI's layout whichever driver bound it. The system
+/// channels (pwm11–16 in nct6683) stay `Unknown`: MSI boards have PUMP_SYS
+/// headers too, and which one carries a pump is not documented. Both answers
+/// only add a floor and protection; the user can still assign any role.
+pub fn documented_layout_role(chip_name: &str, pwm_index: u8) -> Option<HeaderRole> {
+    if crate::hwmon::chip_name::canonical_chip_name(chip_name) != "nct6687" {
+        return None;
+    }
+    match pwm_index {
+        1 => Some(HeaderRole::CpuFan),
+        2 => Some(HeaderRole::Pump),
+        _ => None,
+    }
+}
+
+/// Whether a chip-mapped inference names a CPU fan or a pump, which the engine
+/// floors through the header facts (`HeaderFacts::board_label_floors`), as it
+/// does a catalogue name (DEC-510). A cooler's pump is already floored by its
+/// chip, so this adds a floor only for the driver-documented layout's CPU fan.
+pub fn chip_mapping_earns_hard_floor(inferred: (HeaderRole, RoleSource)) -> bool {
+    inferred.1 == RoleSource::ChipMapping
+        && matches!(inferred.0, HeaderRole::CpuFan | HeaderRole::Pump)
 }
 
 /// Whether a member of this `source` can carry a role assignment: an hwmon
@@ -662,10 +717,12 @@ mod tests {
 
     /// [SAFETY] The invariant that lets this whole feature ship without moving
     /// a single floor: everything the classifier can *infer* as a pump from a
-    /// driver label or a chip is already inside the existing 30% pump/CPU floor
-    /// set, so that inference alone changes nothing. Only a user assignment or a
-    /// board-catalogue name (DEC-500, floored through the engine's header facts)
-    /// can add one.
+    /// driver label or a cooler chip is already inside the existing 30% pump/CPU
+    /// floor set, so that inference alone changes nothing. Only a user
+    /// assignment, a board-catalogue name (DEC-500) or the driver-documented
+    /// layout (DEC-510) can add one, the last two through the engine's header
+    /// facts — the second half of this test pins that every such layout
+    /// inference reaches them.
     ///
     /// If this fails, the role model has started making floor decisions on its
     /// own and `role_classification.json` is no longer a sufficient oracle.
@@ -697,6 +754,127 @@ mod tests {
                      inference would change a floor, which it must never do"
                 );
             }
+        }
+        // DEC-510: the layout's CPU fan and pump are not floored by label or
+        // chip, so each must be one the header facts carry.
+        for idx in [1u8, 2] {
+            let label = format!("pwm{idx}");
+            let inferred = classify_header_role("nct6687", idx, &label, None);
+            assert!(matches!(inferred.0, HeaderRole::Pump | HeaderRole::CpuFan));
+            assert!(!already_floored("nct6687", &label), "precondition");
+            assert!(chip_mapping_earns_hard_floor(inferred), "pwm{idx}");
+        }
+    }
+
+    /// [SAFETY] DEC-510: an `nct6687` whose driver publishes no labels (the
+    /// in-kernel `nct6683` on an MSI board) has the kernel-documented layout —
+    /// pwm1 the CPU fan, pwm2 the pump — and nothing else is guessed.
+    #[test]
+    fn an_unlabelled_nct6687_has_the_documented_cpu_and_pump_headers() {
+        assert_eq!(
+            classify_header_role("nct6687", 1, "pwm1", None),
+            (HeaderRole::CpuFan, RoleSource::ChipMapping)
+        );
+        assert_eq!(
+            classify_header_role("nct6687", 2, "pwm2", None),
+            (HeaderRole::Pump, RoleSource::ChipMapping)
+        );
+        // An empty label is no label too.
+        assert_eq!(
+            classify_header_role("nct6687", 2, "", None),
+            (HeaderRole::Pump, RoleSource::ChipMapping)
+        );
+        // The system channels (pwm11–16) and every other index: undocumented,
+        // and MSI boards have PUMP_SYS headers, so no guess.
+        for idx in [3u8, 8, 11, 12, 16] {
+            assert_eq!(
+                classify_header_role("nct6687", idx, &format!("pwm{idx}"), None),
+                (HeaderRole::Unknown, RoleSource::None),
+                "pwm{idx}"
+            );
+        }
+        // Other chips of the family, and other vendors' chips, do not have it:
+        // the ASRock NCT6686D's layout is board-specific.
+        for chip in ["nct6686", "nct6683", "nct6798", "it8696"] {
+            assert_eq!(
+                classify_header_role(chip, 2, "pwm2", None),
+                (HeaderRole::Unknown, RoleSource::None),
+                "{chip}"
+            );
+            assert_eq!(documented_layout_role(chip, 2), None, "{chip}");
+        }
+    }
+
+    /// DEC-510: the layout is positional, so it never overrides evidence about
+    /// the header itself — a real label (nct6687d's, or one these rules do not
+    /// know) or a catalogue name, recognised or not.
+    #[test]
+    fn a_label_or_a_catalogue_name_outranks_the_documented_layout() {
+        assert_eq!(
+            classify_header_role("nct6687", 2, "Pump Fan", None),
+            (HeaderRole::Pump, RoleSource::Label)
+        );
+        assert_eq!(
+            classify_header_role("nct6687", 1, "CPU Fan", None),
+            (HeaderRole::CpuFan, RoleSource::Label)
+        );
+        // nct6687d's system-fan label is one these rules do not recognise; it
+        // still keeps the layout's pump off this channel.
+        assert_eq!(
+            classify_header_role("nct6687", 2, "System Fan #1", None),
+            (HeaderRole::Unknown, RoleSource::None)
+        );
+        assert_eq!(
+            classify_header_role("nct6687", 2, "Fan 2", None),
+            (HeaderRole::Unknown, RoleSource::None),
+            "a real label nothing recognises is still the driver's word"
+        );
+        assert_eq!(
+            classify_header_role("nct6687", 2, "pwm2", Some("CPU_OPT")),
+            (HeaderRole::Unknown, RoleSource::None)
+        );
+        assert_eq!(
+            classify_header_role("nct6687", 2, "pwm2", Some("  ")),
+            (HeaderRole::Pump, RoleSource::ChipMapping),
+            "a blank catalogue name says nothing"
+        );
+    }
+
+    /// [SAFETY] The layout's pump is a pump to the union, whatever the user
+    /// assigns (DEC-312); its CPU fan is floored but stoppable, as a labelled
+    /// `CPU_FAN` is.
+    #[test]
+    fn the_documented_pump_is_protected_whatever_is_assigned() {
+        let pump = classify_header_role("nct6687", 2, "pwm2", None);
+        assert!(is_pump_protected(None, pump, false));
+        assert!(is_pump_protected(Some(HeaderRole::ChassisFan), pump, false));
+        assert!(is_pump_protected(Some(HeaderRole::NoFan), pump, false));
+        let cpu = classify_header_role("nct6687", 1, "pwm1", None);
+        assert!(!is_pump_protected(None, cpu, false));
+        let system = classify_header_role("nct6687", 11, "pwm11", None);
+        assert!(!is_pump_protected(None, system, false));
+    }
+
+    /// Which chip-mapped inferences the engine floors through the header facts.
+    #[test]
+    fn chip_mapped_cpu_fans_and_pumps_earn_the_hard_floor() {
+        assert!(chip_mapping_earns_hard_floor(classify_header_role(
+            "nct6687", 1, "pwm1", None
+        )));
+        assert!(chip_mapping_earns_hard_floor(classify_header_role(
+            "nct6687", 2, "pwm2", None
+        )));
+        assert!(chip_mapping_earns_hard_floor(classify_header_role(
+            "z53", 1, "pwm1", None
+        )));
+        for inferred in [
+            classify_header_role("z53", 2, "pwm2", None),
+            classify_header_role("nct6687", 11, "pwm11", None),
+            (HeaderRole::CpuFan, RoleSource::Label),
+            (HeaderRole::Pump, RoleSource::BoardCatalogue),
+            (HeaderRole::Pump, RoleSource::UserAssigned),
+        ] {
+            assert!(!chip_mapping_earns_hard_floor(inferred), "{inferred:?}");
         }
     }
 

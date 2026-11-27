@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "Cross-stack HWMON HEADER role-classification agreement vectors (AUD3-c, DEC-322). The daemon's hwmon::roles::classify_header_role + is_pump_protected and the GUI's services.pump_protection.header_is_pump_protected MUST agree on every case. This pins the classifier that decides whether the fan wizard offers to STOP a header, which is why it is a safety oracle and not a tidiness one: if the daemon learns a new pump-classifying label (the hardware-knowledge curation process exists to add exactly that) and the GUI's hand-mirrored copy does not, the GUI concludes 'not protected' and offers to stop a real pump. Inference only: every case has assigned = None, because a user assignment is runtime.toml state neither side infers. The GUI reconstruction is the FALLBACK path (a daemon >= 2.31.0 publishes stop_permitted and the GUI prefers it), so these cases are driven with stop_permitted = null. is_aio is an INPUT for the GUI reconstruction, which cannot see chip_name; the daemon derives it from chip_name via aio::is_liquid_cooler_chip, and BOTH tests assert that derivation (the GUI's against sensor_knowledge.is_liquid_cooler_chip, BRD-r), so neither chip list can drift from this file. That only pins a chip the file names, so every chip on the cooler list has a vector here. This file must be byte-identical in both repos (daemon/tests/fixtures and the GUI tests/fixtures) and is gated by parity.yml. board_label (optional, DEC-500) is the board catalogue's name for the header, an INPUT on both sides: the daemon publishes it on a header whose driver gives no label, and both classifiers read it only then — a real driver label, recognised or not, outranks it. A case without the key has no catalogue name.",
+  "description": "Cross-stack HWMON HEADER role-classification agreement vectors (AUD3-c, DEC-322). The daemon's hwmon::roles::classify_header_role + is_pump_protected and the GUI's services.pump_protection.header_is_pump_protected MUST agree on every case. This pins the classifier that decides whether the fan wizard offers to STOP a header, which is why it is a safety oracle and not a tidiness one: if the daemon learns a new pump-classifying label (the hardware-knowledge curation process exists to add exactly that) and the GUI's hand-mirrored copy does not, the GUI concludes 'not protected' and offers to stop a real pump. Inference only: every case has assigned = None, because a user assignment is runtime.toml state neither side infers. The GUI reconstruction is the FALLBACK path (a daemon >= 2.31.0 publishes stop_permitted and the GUI prefers it), so these cases are driven with stop_permitted = null. is_aio is an INPUT for the GUI reconstruction, which cannot see chip_name; the daemon derives it from chip_name via aio::is_liquid_cooler_chip, and BOTH tests assert that derivation (the GUI's against sensor_knowledge.is_liquid_cooler_chip, BRD-r), so neither chip list can drift from this file. That only pins a chip the file names, so every chip on the cooler list has a vector here. This file must be byte-identical in both repos (daemon/tests/fixtures and the GUI tests/fixtures) and is gated by parity.yml. board_label (optional, DEC-500) is the board catalogue's name for the header, an INPUT on both sides: the daemon publishes it on a header whose driver gives no label, and both classifiers read it only then — a real driver label, recognised or not, outranks it. A case without the key has no catalogue name. reconstructed (optional, DEC-510) is false on a case only a daemon that publishes stop_permitted infers: the GUI's fallback reconstruction runs only for older daemons that do not infer it, so there the GUI must NOT infer it either (claiming protection such a daemon does not apply is the unsafe direction); the daemon-side and role-driven assertions still hold. A case without the key is reconstructed.",
   "cases": [
     {
       "name": "synthesised_placeholder_channel_1",
@@ -394,6 +394,57 @@
       "pwm_index": 5,
       "label": "CPU_OPT",
       "board_label": "SYS_FAN5_PUMP",
+      "is_aio": false,
+      "role": "unknown",
+      "pump_protected": false
+    },
+    {
+      "name": "documented_layout_nct6687_pwm2_is_the_pump",
+      "why": "DEC-510: the in-kernel nct6683 registers an MSI NCT6687D as nct6687 with no label files; Documentation/hwmon/nct6683.rst (hwmon-next, for 7.5): 'pwm1 and pwm2 control the CPU and pump fan headers'. pwm2 is the pump: protected everywhere, as a labelled pump is.",
+      "chip_name": "nct6687",
+      "pwm_index": 2,
+      "label": "pwm2",
+      "is_aio": false,
+      "reconstructed": false,
+      "role": "pump",
+      "pump_protected": true
+    },
+    {
+      "name": "documented_layout_nct6687_pwm1_is_the_cpu_fan",
+      "why": "DEC-510: the in-kernel nct6683 registers an MSI NCT6687D as nct6687 with no label files; Documentation/hwmon/nct6683.rst (hwmon-next, for 7.5): 'pwm1 and pwm2 control the CPU and pump fan headers'. pwm1 is the CPU fan: floored, but stoppable, as a labelled CPU_FAN is.",
+      "chip_name": "nct6687",
+      "pwm_index": 1,
+      "label": "pwm1",
+      "is_aio": false,
+      "role": "cpu_fan",
+      "pump_protected": false
+    },
+    {
+      "name": "documented_layout_leaves_nct6687_system_channels_unknown",
+      "why": "DEC-510: nct6683's NCT6687D-R system channels (pwm11-16) are undocumented per header, and MSI boards have PUMP_SYS headers, so the layout does not guess.",
+      "chip_name": "nct6687",
+      "pwm_index": 11,
+      "label": "pwm11",
+      "is_aio": false,
+      "role": "unknown",
+      "pump_protected": false
+    },
+    {
+      "name": "documented_layout_is_nct6687_only",
+      "why": "DEC-510: the NCT6686D (nct6686) is ASRock's chip, whose layout is board-specific; no positional guess.",
+      "chip_name": "nct6686",
+      "pwm_index": 2,
+      "label": "pwm2",
+      "is_aio": false,
+      "role": "unknown",
+      "pump_protected": false
+    },
+    {
+      "name": "a_real_label_outranks_the_documented_layout",
+      "why": "DEC-510: nct6687d labels this channel itself; a real label, even one the rules do not recognise, is the evidence and the positional layout is not consulted.",
+      "chip_name": "nct6687",
+      "pwm_index": 2,
+      "label": "System Fan #1",
       "is_aio": false,
       "role": "unknown",
       "pump_protected": false

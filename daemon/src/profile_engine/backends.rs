@@ -2378,7 +2378,11 @@ fn measure_header_facts(ctrl: &HwmonPwmController) -> Arc<HashMap<String, super:
                         inferred_role: (h.role, h.role_source),
                         board_label_floors: h
                             .board_label()
-                            .is_some_and(crate::profile::label_hints_cpu_or_pump),
+                            .is_some_and(crate::profile::label_hints_cpu_or_pump)
+                            || crate::hwmon::roles::chip_mapping_earns_hard_floor((
+                                h.role,
+                                h.role_source,
+                            )),
                     },
                 )
             })
@@ -4165,6 +4169,49 @@ mod tests {
         assert_eq!(
             facts["pump"].inferred_role,
             (HeaderRole::Pump, RoleSource::BoardCatalogue)
+        );
+    }
+
+    /// [SAFETY] DEC-510: the driver-documented layout's CPU fan and pump carry
+    /// the floor term to the engine; a cooler's radiator fan does not.
+    #[test]
+    fn header_facts_carry_the_documented_layout_floor_term() {
+        use crate::hwmon::roles::{classify_header_role, HeaderRole, RoleSource};
+        let unlabelled = |id: &str, chip: &str, idx: u8| {
+            let label = format!("pwm{idx}");
+            let (role, role_source) = classify_header_role(chip, idx, &label, None);
+            PwmHeaderDescriptor {
+                label,
+                chip_name: chip.into(),
+                pwm_index: idx,
+                role,
+                role_source,
+                ..make_header(id)
+            }
+        };
+        let headers = vec![
+            unlabelled("cpu", "nct6687", 1),
+            unlabelled("pump", "nct6687", 2),
+            unlabelled("sys", "nct6687", 11),
+            unlabelled("rad", "z53", 2),
+        ];
+        let ctrl = HwmonPwmController::new(
+            headers,
+            LeaseManager::new(),
+            Box::new(TestWriter {
+                writes: Arc::new(Mutex::new(Vec::new())),
+            }),
+            Arc::new(StateCache::new()),
+        );
+        let mut be = HwmonBackend::new(Arc::new(Mutex::new(ctrl)), Arc::new(StateCache::new()))
+            .expect("writable headers");
+        let facts = be.header_facts();
+        let floors = |id: &str| facts[id].board_label_floors;
+        assert!(floors("cpu") && floors("pump"));
+        assert!(!floors("sys") && !floors("rad"));
+        assert_eq!(
+            facts["pump"].inferred_role,
+            (HeaderRole::Pump, RoleSource::ChipMapping)
         );
     }
 

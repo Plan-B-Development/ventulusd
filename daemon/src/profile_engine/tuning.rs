@@ -183,8 +183,9 @@ pub(crate) fn member_effective_floor(
 /// engine start) the inferred term is `Unknown` and `pwm_mode` unknown, so this
 /// returns at most [`HARD_PUMP_CPU_FLOOR_PCT`], which a member whose label or
 /// assigned role names a pump already had through `member_needs_hard_floor`. A
-/// pump known only from its board-catalogue name (DEC-500) gets neither until
-/// the facts are measured (`HwmonBackend::facts`).
+/// pump known only from its board-catalogue name (DEC-500) or the
+/// driver-documented layout (DEC-510) gets neither until the facts are measured
+/// (`HwmonBackend::facts`).
 ///
 /// hwmon only. An OpenFan pump (`ROLE-f`) is floored by `assigned_role_earns_hard_floor`
 /// in [`member_effective_floor`]; it has no `pwmN_mode`, so the DC floor this
