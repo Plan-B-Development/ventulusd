@@ -47,6 +47,21 @@ pub const RELEASES: &[Release] = &[
         name: "2026-09-27 release",
         broken: false,
     },
+    // DEC-509: the first release to report USB product `OpenFan-Controller`,
+    // with one CDC interface. Published as two files: the usual build and one
+    // with the heartbeat LED turned off.
+    Release {
+        sha256: "55095b996569ee95822248f1c6f8805d7d13fae9afb5c383df312ca0d727f55e",
+        size: 78_336,
+        name: "2026-10-09 release",
+        broken: false,
+    },
+    Release {
+        sha256: "717427958de37dae11c3bceed74f50002dbff4b808fc2256a97fe8a8c468d6fd",
+        size: 77_824,
+        name: "2026-10-09 release (no LED blink)",
+        broken: false,
+    },
 ];
 
 /// The release with this SHA-256 (lower-case hex).
@@ -203,6 +218,32 @@ mod tests {
         assert!(is_known_broken(RELEASES[0].sha256));
         assert!(!is_known_broken(RELEASES[2].sha256));
         assert!(!is_known_broken(&"00".repeat(32)));
+        let mut shas: Vec<&str> = RELEASES.iter().map(|r| r.sha256).collect();
+        shas.sort_unstable();
+        shas.dedup();
+        assert_eq!(shas.len(), RELEASES.len(), "one entry per file");
+    }
+
+    /// DEC-509: both 2026-10-09 files are releases the daemon writes, by the
+    /// fingerprints of the files as published (re-hashed from the GitHub
+    /// release assets, 2026-11-27).
+    #[test]
+    fn both_2026_10_09_files_are_known_releases() {
+        for (sha, size) in [
+            (
+                "55095b996569ee95822248f1c6f8805d7d13fae9afb5c383df312ca0d727f55e",
+                78_336,
+            ),
+            (
+                "717427958de37dae11c3bceed74f50002dbff4b808fc2256a97fe8a8c468d6fd",
+                77_824,
+            ),
+        ] {
+            let r = release(sha).expect("a known release");
+            assert!(r.name.starts_with("2026-10-09 release"), "{}", r.name);
+            assert_eq!(r.size, size, "{}", r.name);
+            assert!(!is_known_broken(sha));
+        }
     }
 
     #[test]

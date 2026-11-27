@@ -776,6 +776,12 @@ ls -la /dev/serial/by-id/
 # port = "/dev/serial/by-id/usb-Karanovic_Research_OpenFan_...-if00"
 ```
 
+From the 2026-10-09 OpenFAN firmware the board's USB product name is
+`OpenFan-Controller` and it has one serial interface, so its link becomes
+`usb-Karanovic_Research_OpenFan-Controller_<serial>-if00`. A configured port
+never switches detection off, so the controller is still found when the old path
+is gone; set the new path after updating.
+
 ### Updating the OpenFAN firmware
 
 The GUI's **Update OpenFAN Firmware…** (Hardware page) installs a `.uf2` file you

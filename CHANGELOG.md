@@ -5,6 +5,17 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A board on the 2026-10-09 OpenFAN firmware can be updated and recovered.** That release
+  renamed the board's USB product to `OpenFan-Controller` and dropped its second serial
+  interface. The daemon recognised only `OpenFan`, so a board on the new firmware that stopped
+  answering was never offered for recovery. The daemon now accepts both names, exactly, and
+  nothing else. An update that leaves the board with only one serial interface now reopens it
+  there, instead of reporting "board not back" and waiting for a board that had already returned.
+  Both 2026-10-09 files (the usual build and the one with the heartbeat LED off) are now releases
+  the daemon writes itself, by their published SHA-256.
+
 ## [5.6.0] — 2026-11-10
 
 Pairs with `ventulus` >= v2.23.0; ventulus 6.1.0 is the matching GUI release, and shows this

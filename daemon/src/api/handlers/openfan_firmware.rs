@@ -1111,7 +1111,9 @@ const RECOVERY_WATCH_POLL: Duration = Duration::from_secs(2);
 fn board_back(sys: &Path, port: &str, serial: &str, interface: u8) -> bool {
     usb::device_at(sys, port)
         .is_some_and(|d| !d.is_rp2040_bootloader() && d.serial.as_deref() == Some(serial))
-        && usb::tty_for(sys, port, interface).is_some()
+        // The new firmware may not have the interface the old one was using
+        // (2026-10-09 has one CDC, DEC-509).
+        && usb::returned_tty(sys, port, interface).is_some()
 }
 
 /// Whether the board a run was for is still on its USB port, in either mode.
@@ -1379,6 +1381,21 @@ mod tests {
         sys.remove_device("8-8");
         sys.add_openfan("8-8", "DE615CB14721492C", 0x80, "ttyACM1", "ttyACM2");
         assert!(board_back(sys.root(), "8-8", "DE615CB14721492C", 0));
+        assert!(board_back(sys.root(), "8-8", "DE615CB14721492C", 2));
+    }
+
+    /// DEC-509: a run recorded interface 2 on the old firmware; the board comes
+    /// back on the 2026-10-09 release with only interface 0. It is back.
+    #[test]
+    fn the_startup_watch_sees_a_board_that_came_back_with_one_interface() {
+        use crate::serial::usb_identity::fixture::Sysfs;
+        let sys = Sysfs::new();
+        sys.add_openfan_controller("8-8", "DE615CB14721492C", 0x81, "ttyACM1");
+        assert!(board_back(sys.root(), "8-8", "DE615CB14721492C", 2));
+        assert!(
+            !board_back(sys.root(), "8-8", "AAAAAAAAAAAAAAAA", 2),
+            "the serial still has to match"
+        );
     }
 
     // ── The handlers against a board on a fixture ────────────────────

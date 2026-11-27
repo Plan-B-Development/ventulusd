@@ -319,8 +319,9 @@ enum Landed {
 
 /// What came back on the port after the drive went away.
 enum Back {
-    /// The board, with the serial device to reopen.
-    Board(String),
+    /// The board, with the interface and serial device to reopen
+    /// (`usb::returned_tty`).
+    Board((u8, String)),
     /// The bootloader again: the copied file did not start.
     Bootloader,
 }
@@ -1129,7 +1130,7 @@ impl Runner {
         let file_deadline = Instant::now() + limits.file_wait;
         let mut returns: u32 = 0;
         let mut wait_for_file = !written;
-        let returned_tty = loop {
+        let (returned_ifnum, returned_tty) = loop {
             if std::mem::replace(&mut wait_for_file, true) {
                 self.enter_until(stage::WAITING_FOR_FILE, file_deadline)
                     .await;
@@ -1181,12 +1182,14 @@ impl Runner {
                 .await;
             let (p, s) = (port.clone(), serial.clone());
             let back = move |sys: &Path| match port_holds(sys, &p, &s) {
-                PortHolds::Board => usb::tty_for(sys, &p, ifnum).map(Back::Board),
+                // The new firmware may not have the interface the old one was
+                // using (2026-10-09 has one CDC, DEC-509).
+                PortHolds::Board => usb::returned_tty(sys, &p, ifnum).map(Back::Board),
                 PortHolds::Bootloader => Some(Back::Bootloader),
                 PortHolds::Other | PortHolds::Empty => None,
             };
             match self.watch_sysfs(limits.return_wait, back).await {
-                Watched::Found(Back::Board(tty)) => break tty,
+                Watched::Found(Back::Board(found)) => break found,
                 Watched::Found(Back::Bootloader) => {
                     returns += 1;
                     if returns >= constants::OPENFAN_MAINT_MAX_BOOTLOADER_RETURNS {
@@ -1218,7 +1221,11 @@ impl Runner {
         self.enter(stage::CHECKING, limits.check_wait).await;
         let (p, sys) = (port.clone(), self.env.sys_root.clone());
         let after_usb = blocking(move || usb::device_at(&sys, &p)).await.flatten();
-        self.record(|r| r.tty = Some(returned_tty.clone())).await;
+        self.record(|r| {
+            r.interface_number = Some(returned_ifnum);
+            r.tty = Some(returned_tty.clone());
+        })
+        .await;
         let deadline = Instant::now() + limits.check_wait;
         let timeout = self.env.serial_timeout;
         let transport = loop {
@@ -1826,6 +1833,8 @@ mod tests {
     const USB_PORT: &str = "8-8";
     const SERIAL: &str = "DE615CB14721492C";
     const TTY: &str = "/dev/ttyACM91";
+    /// The board's second CDC interface (interface 2) before 2026-10-09.
+    const TTY_2: &str = "/dev/ttyACM92";
     /// The descriptor tags of the firmware the board runs, and of the file.
     const OLD: u8 = 0x80;
     const NEW: u8 = 0x81;
@@ -1895,6 +1904,12 @@ mod tests {
         reconnects: AtomicUsize,
         /// Its serial device cannot be opened (another program holds it).
         refuse_open: AtomicBool,
+        /// The firmware before 2026-10-09 answers on both CDC interfaces; the
+        /// bench answers on the second (`ttyACM92`) too when this is set.
+        second_interface_answers: AtomicBool,
+        /// Firmware with this descriptor tag enumerates as the 2026-10-09
+        /// release does: `OpenFan-Controller`, one interface (DEC-509).
+        single_cdc_tag: parking_lot::Mutex<Option<u8>>,
     }
 
     impl Board {
@@ -1918,6 +1933,8 @@ mod tests {
                 usb_denied: AtomicBool::new(false),
                 reconnects: AtomicUsize::new(0),
                 refuse_open: AtomicBool::new(false),
+                second_interface_answers: AtomicBool::new(false),
+                single_cdc_tag: parking_lot::Mutex::new(None),
             });
             // A restart from the ROM runs what was just written. Weak: the
             // board holds the ROM.
@@ -1975,8 +1992,13 @@ mod tests {
         fn boot(&self) {
             self.leave();
             let tag = self.firmware.lock().0;
-            self.sys
-                .add_openfan(USB_PORT, SERIAL, tag, "ttyACM91", "ttyACM92");
+            if *self.single_cdc_tag.lock() == Some(tag) {
+                self.sys
+                    .add_openfan_controller(USB_PORT, SERIAL, tag, "ttyACM91");
+            } else {
+                self.sys
+                    .add_openfan(USB_PORT, SERIAL, tag, "ttyACM91", "ttyACM92");
+            }
             *self.mode.lock() = Mode::Firmware;
         }
 
@@ -2033,7 +2055,13 @@ mod tests {
             path: &str,
         ) -> Result<Box<dyn SerialTransport + Send>, SerialError> {
             self.opened.lock().push(path.to_string());
-            if self.mode() == Mode::Firmware && path == TTY && !self.refuse_open.load(SeqCst) {
+            let second = path == TTY_2
+                && self.second_interface_answers.load(SeqCst)
+                && usb::tty_for(self.sys.root(), USB_PORT, 2).as_deref() == Some(TTY_2);
+            if self.mode() == Mode::Firmware
+                && (path == TTY || second)
+                && !self.refuse_open.load(SeqCst)
+            {
                 Ok(self.port())
             } else {
                 Err(SerialError::Protocol {
@@ -2214,8 +2242,13 @@ mod tests {
     impl Bench {
         /// A board adopted on `TTY`, its poll loop running.
         async fn new(board: Arc<Board>) -> Self {
+            Self::new_on(board, TTY).await
+        }
+
+        /// A board adopted on `tty`, its poll loop running.
+        async fn new_on(board: Arc<Board>, tty: &str) -> Self {
             let cache = Arc::new(StateCache::new());
-            cache.set_openfan_port(TTY);
+            cache.set_openfan_port(tty);
             let shared = Arc::new(Mutex::new(board.port()));
             let ctrl = Arc::new(Mutex::new(FanController::new_shared(
                 shared.clone(),
@@ -2440,6 +2473,61 @@ mod tests {
         assert!(!bench.cache.openfan_writes_suspended());
         assert_eq!(bench.cache.openfan_link(), Some(OpenFanLink::Connected));
         assert!(bench.polls_since(polls_before));
+        bench
+            .ctrl
+            .lock()
+            .set_pwm(0, 50)
+            .expect("a write lands again");
+    }
+
+    /// DEC-509: a board adopted on its second interface is updated to the
+    /// 2026-10-09 release, which has only the first. It is found on that one,
+    /// opened there once, and control comes back — not "not back".
+    #[tokio::test]
+    async fn an_update_to_the_one_interface_firmware_reopens_its_only_interface() {
+        let board = Board::new();
+        board.second_interface_answers.store(true, SeqCst);
+        *board.single_cdc_tag.lock() = Some(NEW);
+        let bench = Bench::new_on(board, TTY_2).await;
+        let run = bench.start();
+        bench.reached(stage::WAITING_FOR_FILE).await;
+        assert_eq!(
+            bench.record().interface_number,
+            Some(2),
+            "precondition: the run began on the second interface"
+        );
+
+        bench.board.copy_file(NEW, "02");
+        let r = bench.finish(run).await;
+
+        assert!(
+            usb::tty_for(bench.board.sys.root(), USB_PORT, 2).is_none(),
+            "precondition: the new firmware has no second interface"
+        );
+        assert_eq!(
+            r.outcome.as_deref(),
+            Some(outcome::COMPLETED_BUILD_NOT_CONFIRMED),
+            "{:?}",
+            r.outcome_detail
+        );
+        assert!(r.board_answered);
+        assert_eq!(r.interface_number, Some(0), "the interface it came back on");
+        assert_eq!(r.tty.as_deref(), Some(TTY));
+        assert_eq!(
+            *bench.board.opened.lock(),
+            vec![TTY.to_string()],
+            "one open, of the only interface there is"
+        );
+        assert_eq!(
+            r.after
+                .and_then(|a| a.usb)
+                .and_then(|u| u.product)
+                .as_deref(),
+            Some("OpenFan-Controller")
+        );
+        assert!(bench.cache.openfan_maintenance().is_none());
+        assert!(!bench.cache.openfan_writes_suspended());
+        assert_eq!(bench.cache.openfan_link(), Some(OpenFanLink::Connected));
         bench
             .ctrl
             .lock()

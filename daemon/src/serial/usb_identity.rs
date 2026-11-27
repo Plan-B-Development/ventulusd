@@ -29,11 +29,20 @@ pub const RP2040_BOOTLOADER_PRODUCT_ID: &str = "0003";
 /// The Pico SDK's generic CDC product id, which the OpenFAN firmware uses.
 pub const OPENFAN_PRODUCT_ID: &str = "000a";
 
-/// The manufacturer and product strings every OpenFAN firmware build carries —
-/// the 2023 FW_01 binary and the 2026 releases alike (DEC-484). A generic
-/// Pico board running the SDK reports `Raspberry Pi` / `Pico`.
+/// The manufacturer string every OpenFAN firmware build carries — the 2023
+/// FW_01 binary and the 2026 releases alike (DEC-484). A generic Pico board
+/// running the SDK reports `Raspberry Pi` / `Pico`.
 pub const OPENFAN_MANUFACTURER: &str = "Karanovic Research";
-pub const OPENFAN_PRODUCT: &str = "OpenFan";
+
+/// The product strings OpenFAN firmware has published, matched exactly:
+/// `OpenFan` up to the 2026-09-27 release, `OpenFan-Controller` from the
+/// 2026-10-09 release (upstream `942a28e`, DEC-509). A string not on this list
+/// is not an OpenFAN board, however close it reads.
+pub const OPENFAN_PRODUCTS: &[&str] = &["OpenFan", OPENFAN_SINGLE_CDC_PRODUCT];
+
+/// The product string of the firmware with one CDC interface (2026-10-09 on);
+/// earlier builds, `OpenFan`, have two.
+pub const OPENFAN_SINGLE_CDC_PRODUCT: &str = "OpenFan-Controller";
 
 /// The largest `descriptors` file read; a real one is a few hundred bytes.
 const MAX_DESCRIPTORS_BYTES: u64 = 64 * 1024;
@@ -69,7 +78,10 @@ impl UsbDevice {
         self.vendor_id == RP2040_VENDOR_ID
             && self.product_id == OPENFAN_PRODUCT_ID
             && self.manufacturer.as_deref() == Some(OPENFAN_MANUFACTURER)
-            && self.product.as_deref() == Some(OPENFAN_PRODUCT)
+            && self
+                .product
+                .as_deref()
+                .is_some_and(|p| OPENFAN_PRODUCTS.contains(&p))
             && self.serial.as_deref().is_some_and(|s| {
                 !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric())
             })
@@ -134,8 +146,35 @@ pub fn bootloaders(sys: &Path) -> Vec<UsbDevice> {
         .collect()
 }
 
+/// The serial interface a board that has come back from a firmware update is
+/// reopened on: the one it was using, or — when that interface is gone and the
+/// board is an OpenFAN board running the one-interface firmware
+/// ([`OPENFAN_SINGLE_CDC_PRODUCT`]) with exactly one serial interface — that
+/// one. The 2026-10-09 release dropped the second CDC interface (DEC-509), so
+/// a board adopted on interface 2 comes back with only interface 0. Never a
+/// choice between two: a two-interface build caught mid-enumeration, or any
+/// other firmware, waits for the recorded interface as before. The caller has
+/// already matched the board by port and serial number, and the tty is opened
+/// only to pass the identity handshake.
+pub fn returned_tty(sys: &Path, port: &str, interface_number: u8) -> Option<(u8, String)> {
+    if let Some(tty) = tty_for(sys, port, interface_number) {
+        return Some((interface_number, tty));
+    }
+    let single_cdc = device_at(sys, port).is_some_and(|d| {
+        d.is_openfan_board() && d.product.as_deref() == Some(OPENFAN_SINGLE_CDC_PRODUCT)
+    });
+    if !single_cdc {
+        return None;
+    }
+    match ttys_of(sys, port).as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    }
+}
+
 /// The device path of the tty on interface `interface_number` of the device at
-/// `port` — the one interface a firmware update reopens, never another.
+/// `port` — the one interface a firmware update reopens, never another (except
+/// as [`returned_tty`] says, after the firmware changed its interfaces).
 pub fn tty_for(sys: &Path, port: &str, interface_number: u8) -> Option<String> {
     let dir = device_dir(sys, port)?;
     let prefix = format!("{port}:");
@@ -422,6 +461,21 @@ pub(crate) mod fixture {
             self.add_tty(port, 2, tty2);
         }
 
+        /// The board running the 2026-10-09 release or later: the new product
+        /// string and one CDC interface (upstream `942a28e`).
+        pub fn add_openfan_controller(&self, port: &str, serial: &str, tag: u8, tty0: &str) {
+            self.add_device(
+                port,
+                "2e8a",
+                "000a",
+                "Karanovic Research",
+                "OpenFan-Controller",
+                serial,
+                &descriptors(tag),
+            );
+            self.add_tty(port, 0, tty0);
+        }
+
         /// The board in its bootloader before the kernel has attached its drive:
         /// on real hardware the disk follows the device by about a second.
         pub fn add_bootloader_without_drive(&self, port: &str) {
@@ -571,6 +625,116 @@ mod tests {
             !device_at(sys.root(), "8-8").unwrap().is_openfan_board(),
             "a board in its bootloader is not running its firmware"
         );
+    }
+
+    /// DEC-509: the 2026-10-09 release renamed the product to
+    /// `OpenFan-Controller`. Both published names are a board; anything else —
+    /// however close — is not, and the other terms still have to hold.
+    #[test]
+    fn both_published_product_names_are_a_board_and_no_other_is() {
+        let sys = desk();
+        sys.add_openfan_controller("3-1", "E6614103E7452D2F", 0x81, "ttyACM3");
+        let new = device_at(sys.root(), "3-1").unwrap();
+        assert_eq!(new.product.as_deref(), Some("OpenFan-Controller"));
+        assert!(new.is_openfan_board(), "the 2026-10-09 firmware's board");
+        assert!(device_at(sys.root(), "8-8").unwrap().is_openfan_board());
+        for product in [
+            "OpenFan Controller",
+            "OpenFan-Controller2",
+            "OpenFan-",
+            "openfan-controller",
+            "OPENFAN",
+            "OpenFanController",
+            "",
+        ] {
+            let other = UsbDevice {
+                product: Some(product.into()),
+                ..new.clone()
+            };
+            assert!(!other.is_openfan_board(), "{product:?} is not a board");
+        }
+        for broken in [
+            UsbDevice {
+                product: None,
+                ..new.clone()
+            },
+            UsbDevice {
+                manufacturer: Some("Raspberry Pi".into()),
+                ..new.clone()
+            },
+            UsbDevice {
+                product_id: "0003".into(),
+                ..new.clone()
+            },
+            UsbDevice {
+                serial: None,
+                ..new.clone()
+            },
+        ] {
+            assert!(!broken.is_openfan_board(), "{broken:?}");
+        }
+    }
+
+    /// DEC-509: a board adopted on interface 2 that comes back running the
+    /// 2026-10-09 release has only interface 0, and is reopened there. With the
+    /// recorded interface present it is always that one; with two others to
+    /// choose from, none is chosen.
+    #[test]
+    fn a_returned_board_is_reopened_on_its_interface_or_its_only_one() {
+        let sys = desk();
+        assert_eq!(
+            returned_tty(sys.root(), "8-8", 2),
+            Some((2, "/dev/ttyACM2".to_string())),
+            "the interface it was using, while it exists"
+        );
+        assert_eq!(
+            returned_tty(sys.root(), "8-8", 0),
+            Some((0, "/dev/ttyACM1".to_string()))
+        );
+        assert_eq!(
+            returned_tty(sys.root(), "8-8", 1),
+            None,
+            "two interfaces and neither is the recorded one: no choice is made"
+        );
+        sys.remove_device("8-8");
+        sys.add_openfan_controller("8-8", "DE615CB14721492C", 0x81, "ttyACM1");
+        assert_eq!(tty_for(sys.root(), "8-8", 2), None, "interface 2 is gone");
+        assert_eq!(
+            returned_tty(sys.root(), "8-8", 2),
+            Some((0, "/dev/ttyACM1".to_string())),
+            "its only interface"
+        );
+        assert_eq!(returned_tty(sys.root(), "9-9", 0), None, "no such device");
+
+        // A two-interface build caught with only interface 0 enumerated so
+        // far waits for the recorded one.
+        sys.remove_device("8-8");
+        sys.add_device(
+            "8-8",
+            "2e8a",
+            "000a",
+            "Karanovic Research",
+            "OpenFan",
+            "DE615CB14721492C",
+            &descriptors(0x80),
+        );
+        sys.add_tty("8-8", 0, "ttyACM1");
+        assert_eq!(returned_tty(sys.root(), "8-8", 2), None, "old firmware");
+
+        // Another RP2040 firmware on the same board (same flash serial) is
+        // never opened on an interface it was not using.
+        sys.remove_device("8-8");
+        sys.add_device(
+            "8-8",
+            "2e8a",
+            "000a",
+            "Raspberry Pi",
+            "Pico",
+            "DE615CB14721492C",
+            &descriptors(2),
+        );
+        sys.add_tty("8-8", 0, "ttyACM1");
+        assert_eq!(returned_tty(sys.root(), "8-8", 2), None, "not OpenFAN");
     }
 
     #[test]

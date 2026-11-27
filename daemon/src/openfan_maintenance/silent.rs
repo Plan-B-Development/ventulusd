@@ -194,6 +194,39 @@ mod tests {
         assert!(silent_boards(sys.root(), &fresh, |_| Some(node(1))).is_empty());
     }
 
+    /// DEC-509: a board running the 2026-10-09 release (product
+    /// `OpenFan-Controller`, one interface) that did not answer is silent too,
+    /// so its recovery can start; a Pico project under a near-miss name is not.
+    #[test]
+    fn a_board_on_the_2026_10_09_firmware_that_did_not_answer_is_silent() {
+        let sys = bus();
+        sys.add_openfan_controller("5-1", "AAAAAAAAAAAAAAAA", 0x81, "ttyACM6");
+        sys.add_device(
+            "5-2",
+            "2e8a",
+            "000a",
+            "Karanovic Research",
+            "OpenFan Controller",
+            "BBBBBBBBBBBBBBBB",
+            &descriptors(4),
+        );
+        sys.add_tty("5-2", 0, "ttyACM7");
+        let seen = |path: &str| match path {
+            "/dev/ttyACM6" => Some(node(6)),
+            "/dev/ttyACM7" => Some(node(7)),
+            _ => observe(path),
+        };
+        let found = silent_boards(
+            sys.root(),
+            &evidence(&[("/dev/ttyACM6", 6), ("/dev/ttyACM7", 7)]),
+            seen,
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        let b = &found[0];
+        assert_eq!((b.usb_serial(), b.usb_port()), ("AAAAAAAAAAAAAAAA", "5-1"));
+        assert_eq!((b.interface_number, b.tty.as_str()), (0, "/dev/ttyACM6"));
+    }
+
     #[test]
     fn a_board_in_its_bootloader_is_not_silent() {
         let sys = bus();
