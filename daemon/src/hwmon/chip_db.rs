@@ -230,11 +230,20 @@ pub fn kernel_version(release: Option<&str>) -> Option<KernelVersion> {
 /// absent from `drivers/hwmon/it87.c` at v7.0, present at v7.1 and v7.3 —
 /// re-checked 2026-10-19). Fedora 43–45 and Arch ship 7.1 or later; Debian 13
 /// (6.12) and Ubuntu 26.04 (7.0) do not.
+///
+/// `it8613`: 7.4 (commit 600a85f556b7, five fans and five PWM channels; merged
+/// with hwmon-for-v7.4 on 2026-10-26; absent at v7.3, present at 7.4-rc4 —
+/// re-checked 2026-11-27, curator `DRV-10`). A 7.4 release candidate reads as
+/// 7.4 and has it. The GUI's `ChipGuidance.mainline_since` holds the same two.
 pub fn mainline_since(chip_name: &str) -> Option<KernelVersion> {
-    chip_name
-        .to_lowercase()
-        .starts_with("it8689")
-        .then_some((7, 1))
+    let lower = chip_name.to_lowercase();
+    if lower.starts_with("it8689") {
+        Some((7, 1))
+    } else if lower.starts_with("it8613") {
+        Some((7, 4))
+    } else {
+        None
+    }
 }
 
 /// Whether a chip's driver is in the mainline kernel **running here**.
@@ -1896,6 +1905,41 @@ mod tests {
             Some("it87"),
             Some((7, 0))
         ));
+    }
+
+    /// `DRV-10`: IT8613E is in the kernel's own it87 from 7.4 (`600a85f556b7`).
+    /// Both sides of the boundary, an rc kernel, and an unknown kernel, which
+    /// keeps the out-of-tree answer the static list always gave.
+    #[test]
+    fn it8613_is_mainline_from_kernel_7_4_and_unknown_kernels_keep_the_dkms_answer() {
+        assert_eq!(mainline_since("it8613"), Some((7, 4)));
+        assert!(!chip_driver_in_mainline("it8613", Some((7, 3))), "7.3");
+        assert!(!chip_driver_in_mainline("it8613", Some((6, 12))), "6.12");
+        assert!(chip_driver_in_mainline(
+            "it8613",
+            kernel_version(Some("7.4.0-rc4"))
+        ));
+        assert!(chip_driver_in_mainline("it8613", Some((7, 5))));
+        assert!(
+            !chip_driver_in_mainline("it8613", None),
+            "unknown: the old answer"
+        );
+        // A board-suffixed canonical name is the same chip.
+        assert!(chip_driver_in_mainline("it8613_a008090a", Some((7, 4))));
+        // The bound-driver variant passes the kernel through.
+        assert!(chip_driver_in_mainline_bound(
+            "it8613",
+            Some("it87"),
+            Some((7, 4))
+        ));
+        assert!(!chip_driver_in_mainline_bound(
+            "it8613",
+            Some("it87"),
+            Some((7, 3))
+        ));
+        // The new release moves no other chip.
+        assert_eq!(mainline_since("it8689"), Some((7, 1)));
+        assert!(!chip_driver_in_mainline("it8625", Some((7, 4))));
     }
 
     #[test]

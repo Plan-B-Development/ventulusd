@@ -43,9 +43,10 @@ const PWM_ENABLE_MANUAL: &str = "1";
 /// probe and `memset` to 0 in `reset_resume`. The device is manual-only, so a
 /// report is obeyed as sent. The FIRST write to one channel after probe or
 /// resume therefore commands 0 % on every channel not written since, and
-/// reading `pwmN` back returns the cache, not the device. A change queued for
-/// 7.4 starts the cache at 40 %; a cache reading 40 is not a zero nobody chose,
-/// so it is left alone.
+/// reading `pwmN` back returns the cache, not the device. From 7.4 (commit
+/// d17832c1c97b, merged with hwmon-for-v7.4) the cache starts at the MCU's
+/// factory 40 % (102 of 255) and `reset_resume` restores that, not 0; a cache
+/// at that value is not a zero nobody chose, so it is left alone.
 const SHARED_REPORT_CHIPS: &[&str] = &["arctic_fan"];
 
 /// True for a [`SHARED_REPORT_CHIPS`] chip. Such a chip's writes are also slow

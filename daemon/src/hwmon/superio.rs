@@ -673,7 +673,10 @@ fn ite_unbound_tail(out_of_tree: bool) -> &'static str {
          2026-09-09 to 2026-10-01 can fail outright — `modprobe it87` reports \
          'Invalid argument' after an 'H2RAM set_slot … failed' line, or the chip \
          is found but never registers — a driver bug fixed on 2026-10-02 (it87 \
-         PR #140), so update first. Do not \
+         PR #140), so update first. On Intel 200- to 400-series boards (e.g. \
+         B460M D3H), builds before 2026-11-27 can find the chip and register \
+         nothing — a bridge-setup bug fixed by it87 PR #150, so update there \
+         too. Do not \
          pass force_id, and do not add `mmio=on` (it is already the driver \
          default). If the chip still does not bind, the usual cause on these \
          boards is an ITE eSPI-to-LPC bridge latched in configuration mode in \
@@ -693,7 +696,9 @@ fn ite_unbound_tail(out_of_tree: bool) -> &'static str {
          daemon strips, so ids do not change). On Intel 800-series boards \
          (Z890 / B860) use a build from 2026-10-02 or later: builds from \
          2026-09-09 to 2026-10-01 can fail to load ('Invalid argument') or bind \
-         nothing there (it87 PR #140). (Do not add \
+         nothing there (it87 PR #140). On Intel 200- to 400-series boards \
+         (e.g. B460M D3H) use a build from 2026-11-27 or later: earlier builds \
+         can find the chip and register nothing (it87 PR #150). (Do not add \
          `mmio=on`: it is already the driver default, DEC-326.) Do not pass \
          force_id. If the chip still does not bind, the usual cause on these \
          boards is an ITE eSPI-to-LPC bridge latched in configuration mode in \
@@ -1468,6 +1473,28 @@ mod tests {
             assert!(window < latch, "oot={oot}: {tail}");
         }
         assert!(ite_unbound_tail(true).contains("update first"));
+    }
+
+    /// `DRV-04` (it87 #146): on Gigabyte Intel 200–400-series boards the fork's
+    /// builds before 2026-11-27 find the chip over MMIO and register no hwmon
+    /// device — the case this tail is shown for — fixed by PR #150. Both
+    /// branches name the window and the fix, ahead of the latch recovery.
+    #[test]
+    fn the_unbound_tail_names_the_intel_200_to_400_series_build_window() {
+        for (oot, tail) in [
+            (true, ite_unbound_tail(true)),
+            (false, ite_unbound_tail(false)),
+        ] {
+            assert!(tail.contains("200- to 400-series"), "oot={oot}: {tail}");
+            assert!(tail.contains("2026-11-27"), "oot={oot}: {tail}");
+            assert!(tail.contains("PR #150"), "oot={oot}: {tail}");
+            let window = tail.find("200- to 400-series").unwrap();
+            let latch = tail.find("eSPI-to-LPC bridge").unwrap();
+            assert!(window < latch, "oot={oot}: {tail}");
+            // The workaround the reporter found shares ACPI's ports; it is not
+            // offered as the remedy.
+            assert!(!tail.contains("mmio=0"), "oot={oot}: {tail}");
+        }
     }
 
     /// The CALL-SITE test. The detector and the tail each have their own

@@ -7,6 +7,15 @@ rename. Version numbers carry on from Control-OFC.
 
 ### Fixed
 
+- **An IT8613E counts as supported by the kernel's own `it87` from Linux 7.4.** The
+  chip reached mainline in 7.4. On 7.4 or later (release candidates included), the
+  hardware diagnostics no longer report it as needing the out-of-tree driver. On older
+  or unknown kernels the answer is unchanged.
+- **The hint for an ITE chip that does not bind names the Intel 200- to 400-series
+  build window.** On those Gigabyte boards (e.g. B460M D3H), out-of-tree `it87` builds
+  before 2026-11-27 find the chip and register nothing. The hint now says to update,
+  before it gets to the bridge-latch recovery.
+
 - **A board on the 2026-10-09 OpenFAN firmware can be updated and recovered.** That release
   renamed the board's USB product to `OpenFan-Controller` and dropped its second serial
   interface. The daemon recognised only `OpenFan`, so a board on the new firmware that stopped
