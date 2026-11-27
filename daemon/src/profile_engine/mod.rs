@@ -1484,6 +1484,15 @@ pub async fn profile_engine_loop(
                 // DEC-299: the third backend, bounded at last.
                 || gpu_be.writes_stalled(),
         );
+        // DEC-512: renew the nct6687d fan-control leases HERE, before any branch,
+        // for the reason DEC-289 publishes the stall state above: every exit
+        // from this body — the emergency `continue`, the verify skip, a tick
+        // that commands nothing — passes this point, so the lease stands for
+        // the tick completing and nothing else. Bounded (200 ms) and outside
+        // the controller mutex; see `HwmonBackend::renew_driver_leases`.
+        if let Some(be) = hwmon_be.as_mut() {
+            be.renew_driver_leases().await;
+        }
 
         // Sweep expired override/identify entries on the daemon's own monotonic
         // clock (never a client timestamp) and reset the cross-tick state of any
@@ -2063,6 +2072,10 @@ pub async fn profile_engine_loop(
         be.drain_writes(drain_budget).await;
     }
     if let Some(be) = hwmon_be.as_mut() {
+        // DEC-512: the engine's last lease write is the long stop lease, so the
+        // driver does not act during the stop or `ExecStopPost`. Before the
+        // drain, which then covers it: the stop's settle runs after this task.
+        be.extend_driver_leases_for_stop().await;
         be.drain_writes(drain_budget).await;
     }
     // DEC-299: the GPU backend now holds a bounded handle too, so it needs the
@@ -2079,6 +2092,57 @@ pub async fn profile_engine_loop(
 
 #[cfg(test)]
 mod tests {
+    /// [SAFETY] DEC-512: the nct6687d lease renewal runs on every tick path —
+    /// it sits between the tick's completion stamp and the first `continue` or
+    /// `break` of the loop body, so no branch can skip it (the emergency, the
+    /// verify skip, a tick with nothing to command). Comments are stripped
+    /// first: the doc text above the call names `continue` itself.
+    #[test]
+    fn the_driver_lease_is_renewed_before_any_branch_of_the_tick() {
+        let src = include_str!("mod.rs");
+        let body = src
+            .split("#[cfg(test)]")
+            .next()
+            .expect("the production half");
+        let code: String = body
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let head = code
+            .find("let mut tick_done = TickCompletion::new(&cache);")
+            .expect("the tick completion stamp");
+        let renew = code[head..]
+            .find("be.renew_driver_leases().await;")
+            .map(|i| head + i)
+            .expect("the renewal is in the tick");
+        let between = &code[head..renew];
+        for word in ["continue", "break", "return"] {
+            assert!(
+                !between
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|w| w == word),
+                "a `{word}` before the lease renewal lets a tick skip it"
+            );
+        }
+        assert!(
+            code[renew..].contains("continue"),
+            "precondition: the loop body branches after the renewal"
+        );
+        // And the stop lease is the engine's last lease write, drained after.
+        let drains = code
+            .find("let drain_budget = std::time::Duration::from_secs(2);")
+            .expect("the post-loop drains");
+        let stop = code[drains..]
+            .find("be.extend_driver_leases_for_stop().await;")
+            .map(|i| drains + i)
+            .expect("the engine writes the stop lease after its loop");
+        assert!(
+            code[stop..].contains("be.drain_writes(drain_budget).await;"),
+            "the stop lease is drained before the engine task ends"
+        );
+    }
+
     use super::*;
 
     /// The configured trip point, read rather than restated — see the identical

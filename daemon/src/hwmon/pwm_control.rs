@@ -424,6 +424,10 @@ pub struct HwmonPwmController {
     /// Released headers whose raising write failed, logged once until one
     /// succeeds (as `HandBackLedger::note_hand_back_failed`).
     release_failure_logged: std::collections::HashSet<String>,
+    /// DEC-512: the nct6687d fan-control leases on this machine, set by
+    /// `main.rs` after discovery (never probed here, so a test controller never
+    /// reads the real `/sys`). The engine renews them outside this mutex.
+    driver_leases: Option<Arc<crate::hwmon::driver_lease::DriverLeases>>,
 }
 
 /// What releasing a header with no mode switch did (DEC-451).
@@ -510,6 +514,7 @@ impl HwmonPwmController {
             priming_suspended: std::collections::HashSet::new(),
             engine_held: std::collections::BTreeSet::new(),
             release_failure_logged: std::collections::HashSet::new(),
+            driver_leases: None,
         }
     }
 
@@ -605,6 +610,19 @@ impl HwmonPwmController {
     /// controller in its mutex for anything that must reach it without the lock.
     pub fn handback(&self) -> &Arc<HandBackLedger> {
         &self.handback
+    }
+
+    /// Attach the driver leases found for this controller's headers (DEC-512).
+    pub fn set_driver_leases(
+        &mut self,
+        leases: Option<Arc<crate::hwmon::driver_lease::DriverLeases>>,
+    ) {
+        self.driver_leases = leases;
+    }
+
+    /// The driver leases (DEC-512), if any were found.
+    pub fn driver_leases(&self) -> Option<&Arc<crate::hwmon::driver_lease::DriverLeases>> {
+        self.driver_leases.as_ref()
     }
 
     /// Give `header_id` back to what it was doing before the daemon first took

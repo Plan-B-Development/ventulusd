@@ -5,6 +5,21 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+### Added
+
+- **On an MSI board with a current out-of-tree `nct6687d` driver, the driver now backs up
+  the hand-back.** From nct6687d `c779787` (2026-11-04) the driver offers a fan-control
+  lease, `fan_control_watchdog`: when it runs out, the driver gives back every header it
+  switched to manual. While the daemon holds a header on such a chip, it renews a 60 s
+  lease once a second from its control loop, whatever it writes to the fans, and
+  lengthens it to 120 s as the loop stops. If the daemon hangs in a way systemd cannot
+  end, is run by hand, or its unit's restore does not run, the driver gives those headers
+  back by itself. Both outlast what systemd's watchdog, the stop and the unit's restore
+  take, so the driver acts only when everything else failed. The daemon
+  disarms the lease once it holds no header on the chip. A stop and `ExecStopPost` disarm
+  it after giving every header on the chip back, and leave it armed where one could not
+  be. Older nct6687d builds and the in-kernel `nct6683` have no lease and are unaffected.
+
 ### Fixed
 
 - **The ASUS ROG Ryujin II and III are recognised as liquid coolers.** Their headers are

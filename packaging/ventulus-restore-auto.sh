@@ -42,6 +42,15 @@
 # DEC-435 (DC-aa): a third record, gpu-pmfw-handback, for RDNA3+ cards driven
 # through the PMFW fan_curve interface; see the loop at the end.
 #
+# DEC-512 (DRV-e): the out-of-tree nct6687d driver holds a fan-control lease
+# (fan_control_watchdog in the hwmon folder) that the daemon renews while it
+# holds a header there; when it runs out, the driver restores the headers itself.
+# Once every hwmon-handback line in a folder has been given back, the lease is
+# disarmed (0), so the driver does not later move a header found in manual mode
+# to the BIOS curve. A folder with a line that could not be given back keeps its
+# lease, and the driver restores what this script could not. The file is only
+# written if it already exists and is writable, so nothing is ever created.
+#
 # DEC-199: the writes go through the /sys/class/hwmon and /sys/class/drm
 # *symlinks*, but the service sandbox grants write access via
 # ReadWritePaths=/sys/devices (the real backing path). A ReadWritePaths entry on
@@ -87,6 +96,9 @@ fi
 
 records=("${runtime_dir%%:*}/hwmon-handback" "${runtime_dir%%:*}/gpu-handback")
 sysfs_root="${VENTULUS_SYSFS_ROOT:-/sys}"
+# DEC-512: hwmon folders whose hwmon-handback lines were all given back, and
+# those with one that was not.
+declare -A lease_given_back=() lease_kept=()
 
 # The value of a sysfs attribute, whitespace stripped; fails if unreadable.
 read_value() {
@@ -159,14 +171,30 @@ for record in "${records[@]}"; do
             *) continue ;;
         esac
         [ -e "$enable" ] || continue
-        hand_back "$enable" "$pwm" "$kind" "$value" \
-            || echo "ventulus-restore-auto: could not give $enable back" >&2
+        folder=${pwm%/*}
+        if hand_back "$enable" "$pwm" "$kind" "$value"; then
+            [ "$record" = "${records[0]}" ] && lease_given_back["$folder"]=1
+        else
+            echo "ventulus-restore-auto: could not give $enable back" >&2
+            [ "$record" = "${records[0]}" ] && lease_kept["$folder"]=1
+        fi
     done < "$record"
     # Consumed, as systemd used to consume it by emptying this directory: the
     # unit keeps the directory now (RuntimeDirectoryPreserve=yes), and a record
     # left here would be replayed again by a later start that fails before its
     # daemon writes its own -- over whatever has the headers by then.
     rm -f -- "$record"
+done
+
+# DEC-512: disarm the nct6687d lease of each folder given back whole.
+for folder in "${!lease_given_back[@]}"; do
+    [ -n "${lease_kept[$folder]:-}" ] && continue
+    case "$folder" in *..*) continue ;; esac
+    lease="$folder/fan_control_watchdog"
+    if [ -f "$lease" ] && [ -w "$lease" ]; then
+        echo 0 > "$lease" 2>/dev/null \
+            || echo "ventulus-restore-auto: could not disarm $lease" >&2
+    fi
 done
 
 # DEC-435 (DC-aa): a GPU fan curve is reset only on a card the daemon drove.

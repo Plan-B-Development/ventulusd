@@ -1164,6 +1164,25 @@ None can be turned off; the only setting is the coolant limit.
   unfinished after 10 s. Repeating a hand-back that already happened changes
   nothing. The in-process one is bounded, so a restore that hangs cannot keep the
   daemon from exiting, and `ExecStopPost` from running.
+- **On an nct6687d chip the driver is a third backstop.** From nct6687d `c779787`
+  (2026-11-04) the out-of-tree driver publishes `fan_control_watchdog` in its hwmon
+  folder: a lease that, when it runs out, makes the driver give back every header it
+  switched to manual itself. While the daemon holds any header on such a chip it
+  renews a 60 s lease once a second, from its control loop, whatever it writes to the
+  fans. 60 s is longer than a hung daemon takes to be stopped by systemd's 15 s
+  watchdog and 10 s abort window and for `ExecStopPost` to replay, so the driver acts
+  only when everything above failed: the daemon hung in a way no signal ends, it was
+  started by hand, or `ExecStopPost` did not run. As its control loop stops, the
+  daemon lengthens the lease to 120 s, which covers the whole stop and `ExecStopPost`
+  after it. Once a chip has no header held, the daemon disarms the lease. A stop
+  disarms it after giving every header on that chip back, and `ExecStopPost` does the
+  same after its replay; where any header could not be given back, the lease is left
+  armed and the driver restores it. Expiry is logged by the kernel as "fan-control
+  watchdog expired; restored N channels". If the lease runs out while the daemon
+  still runs (it could not renew it for 60 s, or across a very slow resume from
+  sleep), the driver gives the headers back and the daemon takes them again on
+  its next write, counted as a firmware reclaim. Older nct6687d builds, the
+  in-kernel `nct6683` and every other driver have no lease and are unaffected.
 - **OpenFAN fans, and motherboard headers with no mode switch, are left at a
   minimum on stop.** These have no firmware behaviour to go back to (an OpenFAN
   channel holds whatever it was last told, indefinitely), so on a clean stop

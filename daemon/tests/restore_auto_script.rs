@@ -909,3 +909,88 @@ fn the_alias_and_full_speed_bars_sit_at_254_and_190() {
         );
     }
 }
+
+// ── DEC-512: the nct6687d fan-control lease ──────────────────────────────────
+
+/// [SAFETY] DEC-512: once every line in a folder is given back, the folder's
+/// nct6687d lease is disarmed, so the driver does not later move a header found
+/// in manual mode to the BIOS curve.
+#[test]
+fn a_folder_given_back_whole_has_its_driver_lease_disarmed() {
+    let tree = Tree::new();
+    let (en1, pwm1) = tree.header(1);
+    let (en2, pwm2) = tree.header(2);
+    let lease = tree.hwmon.join("fan_control_watchdog");
+    std::fs::write(&lease, "30\n").unwrap();
+    tree.record(&[
+        line(&en1, &pwm1, "mode", "99"),
+        line(&en2, &pwm2, "manual", "120"),
+    ]);
+    let out = tree.run_script();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(read(&en1), "99", "precondition: the replay ran");
+    assert_eq!(read(&lease), "0");
+}
+
+/// [SAFETY] DEC-512: a folder with a line that could not be given back keeps
+/// its lease, so the driver restores what the script could not.
+#[test]
+fn a_folder_with_a_failed_line_keeps_its_driver_lease() {
+    let tree = Tree::new();
+    let (en1, pwm1) = tree.header(1);
+    // pwm2 accepts nothing: both files are directories.
+    let pwm2 = tree.hwmon.join("pwm2");
+    let en2 = tree.hwmon.join("pwm2_enable");
+    std::fs::create_dir(&pwm2).unwrap();
+    std::fs::create_dir(&en2).unwrap();
+    let lease = tree.hwmon.join("fan_control_watchdog");
+    std::fs::write(&lease, "30\n").unwrap();
+    tree.record(&[
+        line(&en1, &pwm1, "mode", "99"),
+        line(&en2, &pwm2, "mode", "99"),
+    ]);
+    let out = tree.run_script();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        read(&en1),
+        "99",
+        "precondition: the good line was given back"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("could not give"),
+        "precondition: the bad line failed: {out:?}"
+    );
+    assert_eq!(read(&lease), "30");
+}
+
+/// DEC-512: a folder with no lease file — another driver, an older nct6687d —
+/// gets none: the script never creates one.
+#[test]
+fn the_script_never_creates_a_lease_file() {
+    let tree = Tree::new();
+    let (en1, pwm1) = tree.header(1);
+    tree.record(&[line(&en1, &pwm1, "mode", "2")]);
+    let out = tree.run_script();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(read(&en1), "2", "precondition: the replay ran");
+    assert!(!tree.hwmon.join("fan_control_watchdog").exists());
+}
+
+/// DEC-512: only hwmon-handback lines settle a lease. The legacy GPU verify's
+/// record names an amdgpu folder, which the daemon never leases.
+#[test]
+fn a_gpu_verify_line_does_not_disarm_a_lease() {
+    let tree = Tree::new();
+    let (en1, pwm1) = tree.header(1);
+    let lease = tree.hwmon.join("fan_control_watchdog");
+    std::fs::write(&lease, "30\n").unwrap();
+    std::fs::write(
+        tree.run.join("gpu-handback"),
+        format!("# gpu\n{}\n", line(&en1, &pwm1, "mode", "2")),
+    )
+    .unwrap();
+    let out = tree.run_script();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(read(&en1), "2", "precondition: the GPU line was replayed");
+    assert_eq!(read(&lease), "30");
+}

@@ -165,7 +165,8 @@ _/usr/bin/ventulus-restore-auto_
 	*SIGKILL* or an OOM kill. It does nothing after a start refused with
 	status 75, or while another process holds _handback.lock_: the records
 	then belong to the daemon that is running. Without *flock*(1) it
-	replays them regardless.
+	replays them regardless. On an nct6687d chip whose headers it all gave
+	back, it then disarms the driver's _fan_control_watchdog_ lease.
 
 _/usr/lib/systemd/system-sleep/ventulusd_
 	The system-sleep hook (see *SIGUSR1*, *SIGUSR2*).

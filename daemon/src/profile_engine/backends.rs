@@ -46,6 +46,12 @@ use crate::serial::protocol::NUM_CHANNELS;
 /// for.
 const WRITE_JOIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How long a tick waits for the nct6687d lease renewal (DEC-512). The write
+/// does no EC I/O and normally returns at once; it can wait about 3 s on the
+/// driver lock behind a fan-config handshake, and then it is held and
+/// re-awaited by the next tick like any bounded write, against a 30 s lease.
+pub(crate) const LEASE_RENEW_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// A `spawn_blocking` write whose join is **bounded**, so a write wedged in the
 /// kernel cannot freeze the engine loop (DEC-289).
 ///
@@ -2362,6 +2368,12 @@ pub(crate) struct HwmonBackend {
     /// Where `note_outcomes` publishes a header whose writes keep failing
     /// (`write_failing` on `/fans`).
     cache: Arc<StateCache>,
+    /// DEC-512: the nct6687d fan-control leases, read from the controller once
+    /// a lock is had (`None` until then, retried each tick without waiting, as
+    /// `facts` is), with their own bounded write so a renewal waiting on the
+    /// driver lock never holds the tick or this backend's PWM writes.
+    leases: Option<Option<Arc<crate::hwmon::driver_lease::DriverLeases>>>,
+    lease_writes: BoundedWrite<()>,
 }
 
 /// The per-header facts the engine's pump floor needs, read from the
@@ -2473,7 +2485,40 @@ impl HwmonBackend {
             writable,
             facts,
             cache,
+            leases: None,
+            lease_writes: BoundedWrite::default(),
         })
+    }
+
+    /// Renew the nct6687d fan-control leases for this tick (DEC-512): arm or
+    /// refresh each one whose chip has a header the daemon holds, disarm each
+    /// this process armed whose chip has none. Called once per tick before any
+    /// branch, so it runs on the emergency, verify-skip and nothing-to-command
+    /// ticks alike — the tick completing is the liveness the lease stands for.
+    ///
+    /// [SAFETY] Never waits on the controller: the lease set is read with
+    /// `try_lock` until found, and the writes go through the ledger, which no
+    /// sysfs write ever holds. A renewal still in flight is re-awaited, never
+    /// stacked (DEC-272).
+    pub(crate) async fn renew_driver_leases(&mut self) {
+        if self.leases.is_none() {
+            if let Some(guard) = self.ctrl.try_lock() {
+                self.leases = Some(guard.driver_leases().cloned());
+            }
+        }
+        let Some(Some(leases)) = &self.leases else {
+            return;
+        };
+        let leases = leases.clone();
+        let _ = self
+            .lease_writes
+            .run(LEASE_RENEW_BUDGET, move || {
+                leases.renew_tick(
+                    &mut crate::hwmon::pwm_control::RealSysfsWriter,
+                    &std::time::Instant::now,
+                );
+            })
+            .await;
     }
 
     /// The per-header discovery facts (DEC-443), measuring them now if the
@@ -2517,13 +2562,37 @@ impl HwmonBackend {
     }
 
     /// True while a write issued on an earlier tick has not returned (DEC-289).
+    /// The nct6687d lease renewal counts (DEC-512): one that cannot get through
+    /// lets the driver's lease run out while the PWM writes, settled to exact
+    /// repeats, have nothing in flight to report.
     pub(crate) fn writes_stalled(&self) -> bool {
-        self.writes.stalled()
+        self.writes.stalled() || self.lease_writes.stalled()
+    }
+
+    /// As the engine stops (DEC-512): write the nct6687d stop lease
+    /// ([`STOP_LEASE_SECONDS`](crate::hwmon::driver_lease::STOP_LEASE_SECONDS))
+    /// through the same bounded write as the renewals, so it is serialised
+    /// after any renewal still in flight and drained by [`Self::drain_writes`]
+    /// before `main.rs` hands the headers back and settles the leases.
+    pub(crate) async fn extend_driver_leases_for_stop(&mut self) {
+        let Some(Some(leases)) = &self.leases else {
+            return;
+        };
+        let leases = leases.clone();
+        let _ = self
+            .lease_writes
+            .run(LEASE_RENEW_BUDGET, move || {
+                leases.extend_for_stop(&mut crate::hwmon::pwm_control::RealSysfsWriter);
+            })
+            .await;
     }
 
     /// Await any in-flight write at shutdown (DEC-289). See [`BoundedWrite::drain`].
+    /// The lease renewal too (DEC-512), so none lands after the stop settles
+    /// the leases.
     pub(crate) async fn drain_writes(&mut self, deadline: std::time::Duration) {
         self.writes.drain(deadline).await;
+        self.lease_writes.drain(deadline).await;
     }
 
     /// Record this tick's per-member hwmon write outcomes and throttle the log
@@ -3061,6 +3130,95 @@ mod tests {
     use crate::hwmon::pwm_control::{HwmonPwmController, SysfsWriter};
     use crate::hwmon::pwm_discovery::PwmHeaderDescriptor;
 
+    /// [SAFETY] DEC-512: the backend arms the nct6687d lease from the tick,
+    /// through the lease set the controller carries — and a controller held at
+    /// that moment delays it to a later tick instead of losing it for the run.
+    #[tokio::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "models a handler holding the controller across the tick"
+    )]
+    async fn the_backend_renews_the_driver_lease_and_survives_a_held_controller() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let hw = tmp.path().join("hwmon4");
+        let dev = tmp.path().join("nct6687.2592");
+        let drv = tmp.path().join("drivers/nct6687");
+        for d in [&hw, &dev, &drv] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        symlink(&dev, hw.join("device")).unwrap();
+        symlink(&drv, dev.join("driver")).unwrap();
+        let lease_file = hw.join(crate::hwmon::driver_lease::LEASE_ATTR);
+        std::fs::write(&lease_file, "0\n").unwrap();
+        std::fs::write(hw.join("pwm1"), "90\n").unwrap();
+        std::fs::write(hw.join("pwm1_enable"), "99\n").unwrap();
+        let header = PwmHeaderDescriptor {
+            id: "hwmon:nct6687:nct6687.2592:pwm1:CPU Fan".into(),
+            chip_name: "nct6687".into(),
+            pwm_index: 1,
+            supports_enable: true,
+            is_writable: true,
+            pwm_path: hw.join("pwm1").to_string_lossy().into_owned(),
+            enable_path: Some(hw.join("pwm1_enable").to_string_lossy().into_owned()),
+            ..make_header("x")
+        };
+        let mut ctrl = HwmonPwmController::new(
+            vec![header.clone()],
+            LeaseManager::new(),
+            Box::new(crate::hwmon::pwm_control::RealSysfsWriter),
+            Arc::new(StateCache::new()),
+        );
+        let leases = crate::hwmon::driver_lease::DriverLeases::discover(
+            std::slice::from_ref(&header),
+            ctrl.handback().clone(),
+        );
+        assert!(leases.is_some(), "precondition: the folder holds a lease");
+        ctrl.set_driver_leases(leases);
+        let lease = ctrl
+            .lease_manager_mut()
+            .take_lease(crate::hwmon::lease::HwmonWriter::Engine)
+            .unwrap()
+            .lease_id;
+        ctrl.set_pwm(&header.id, 60, &lease).unwrap();
+        let ctrl = Arc::new(Mutex::new(ctrl));
+        let mut be = HwmonBackend::new(ctrl.clone(), Arc::new(StateCache::new())).unwrap();
+        let read = || {
+            std::fs::read_to_string(&lease_file)
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+
+        {
+            // The controller held by a handler: the renewal must return
+            // without waiting on it (it reads the lease set with `try_lock`).
+            let _held = ctrl.lock();
+            be.renew_driver_leases().await;
+        }
+        assert_eq!(
+            read(),
+            "0",
+            "a held controller: the lease set is not read yet"
+        );
+
+        be.renew_driver_leases().await;
+        be.drain_writes(std::time::Duration::from_secs(5)).await;
+        assert_eq!(
+            read(),
+            crate::hwmon::driver_lease::LEASE_SECONDS.to_string(),
+            "the next tick reads it and arms the lease"
+        );
+
+        be.extend_driver_leases_for_stop().await;
+        be.drain_writes(std::time::Duration::from_secs(5)).await;
+        assert_eq!(
+            read(),
+            crate::hwmon::driver_lease::STOP_LEASE_SECONDS.to_string(),
+            "the engine's stop writes the long lease"
+        );
+    }
+
     /// [SAFETY] DEC-387: systemd's watchdog must outlast the longest gap a
     /// HEALTHY engine can leave between two completed ticks, or it kills a daemon
     /// that is merely busy. That gap is the loop's 1 s period plus every bounded
@@ -3087,11 +3245,36 @@ mod tests {
             + WRITE_JOIN_BUDGET // OpenFan
             + constants::GPU_RESET_LOCK_WAIT // GPU: the write-lock wait, then
             + GPU_WRITE_JOIN_BUDGET // its bounded join
+            + LEASE_RENEW_BUDGET // DEC-512: the nct6687d lease renewal
             + WRITE_JOIN_BUDGET; // hwmon
         assert!(
             std::time::Duration::from_secs(watchdog) >= slowest_gap * 3,
             "WatchdogSec={watchdog} leaves less than 3x the slowest healthy tick \
              ({slowest_gap:?}) — systemd would kill a daemon that is only busy"
+        );
+
+        // [SAFETY] DEC-512: the nct6687d lease outlasts a watchdog stop. The
+        // renewal is at the head of a tick and the keep-alive at its end, so the
+        // last renewal can be one slowest tick older than systemd's count; then
+        // the abort window; then `ExecStopPost`'s replay, whose writes can each
+        // wait ~3 s on the same driver lock (an nct6687 has 8 headers; a replay
+        // normally takes milliseconds) — 20 s is that margin.
+        let abort: u64 = unit
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with('#'))
+            .find_map(|l| l.strip_prefix("TimeoutAbortSec="))
+            .expect("the unit sets TimeoutAbortSec")
+            .parse()
+            .expect("TimeoutAbortSec is a bare number of seconds");
+        let replay_margin = std::time::Duration::from_secs(20);
+        let needed = std::time::Duration::from_secs(watchdog + abort) + slowest_gap + replay_margin;
+        let lease =
+            std::time::Duration::from_secs(u64::from(crate::hwmon::driver_lease::LEASE_SECONDS));
+        assert!(
+            lease > needed,
+            "the {lease:?} driver lease can run out before ExecStopPost has replayed \
+             a watchdog stop ({needed:?})"
         );
     }
 
@@ -3153,6 +3336,44 @@ mod tests {
         move || {
             let _ = std::fs::OpenOptions::new().write(true).open(&path);
         }
+    }
+
+    /// DEC-512: a lease renewal that cannot get through is reported as the
+    /// hwmon backend's write stall, so `/status` shows it while the PWM writes,
+    /// settled to exact repeats, have nothing in flight.
+    #[tokio::test]
+    async fn a_wedged_lease_renewal_is_reported_as_a_stall() {
+        let fifo = make_fifo("lease");
+        release_backstop(fifo.clone());
+        let ctrl = Arc::new(Mutex::new(HwmonPwmController::new(
+            vec![make_header("a")],
+            LeaseManager::new(),
+            Box::new(crate::hwmon::pwm_control::RealSysfsWriter),
+            Arc::new(StateCache::new()),
+        )));
+        let mut be = HwmonBackend::new(ctrl, Arc::new(StateCache::new())).unwrap();
+        assert!(!be.writes_stalled(), "precondition");
+        let _ = be
+            .lease_writes
+            .run(std::time::Duration::from_millis(50), wedge_on(fifo.clone()))
+            .await;
+        assert!(be.writes_stalled());
+        // Non-blocking reader opens: one pairs with the wedged writer, and a
+        // later one must not block once no writer is left.
+        use std::os::unix::fs::OpenOptionsExt;
+        for _ in 0..80 {
+            let _ = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo);
+            if !be.lease_writes.outstanding() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(!be.lease_writes.outstanding(), "the wedge was released");
+        be.drain_writes(std::time::Duration::from_secs(5)).await;
+        let _ = std::fs::remove_file(&fifo);
     }
 
     /// The whole point: a write wedged in the kernel must not hold the caller.

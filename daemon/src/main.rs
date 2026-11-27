@@ -11,6 +11,9 @@ struct PanicRestoreTargets {
     /// The hwmon hand-back ledger (DEC-382): which headers the daemon holds, and
     /// what each one gets back. Lock-free of the controller mutex by design.
     hwmon_handback: Option<Arc<HandBackLedger>>,
+    /// DEC-512: the nct6687d fan-control leases, disarmed after a hand-back
+    /// that gave every header on their chip back, and left armed otherwise.
+    hwmon_leases: Option<Arc<ventulusd::hwmon::driver_lease::DriverLeases>>,
 }
 
 static PANIC_RESTORE: OnceLock<PanicRestoreTargets> = OnceLock::new();
@@ -1589,8 +1592,12 @@ enum HwmonRestore {
     /// No hwmon controller on this machine — nothing to do.
     NoController,
     /// Gave this many headers back — to their recorded mode, or to full speed
-    /// where that could not be done — and could write nothing to `failed` more.
-    HandedBack { released: usize, failed: usize },
+    /// where that could not be done — and could write nothing to the headers
+    /// in `failed` (DEC-512 needs which, to keep their chip's lease armed).
+    HandedBack {
+        released: usize,
+        failed: Vec<String>,
+    },
     /// The daemon holds no header. **Benign**, and the common case at a clean
     /// stop after a force or profile ended: DEC-382 gives headers back as soon as
     /// nothing holds them. It also covers a board whose headers have no
@@ -1809,6 +1816,7 @@ fn restore_panic_targets(targets: &'static PanicRestoreTargets, timeout: Duratio
             );
             return;
         };
+        let mut failed = Vec::new();
         for header in taken {
             let outcome = handback::hand_back(
                 &mut RealSysfsWriter,
@@ -1819,6 +1827,14 @@ fn restore_panic_targets(targets: &'static PanicRestoreTargets, timeout: Duratio
             if outcome != HandBackOutcome::Restored {
                 eprintln!("  WARNING: hwmon {} handed back as {outcome:?}", header.id);
             }
+            if !outcome.released() {
+                failed.push(header.id);
+            }
+        }
+        // DEC-512: inside the same bounded closure. A chip with a header the
+        // loop could not give back keeps its lease, so the driver restores it.
+        if let Some(leases) = &targets.hwmon_leases {
+            leases.disarm_after_hand_back(&mut RealSysfsWriter, &failed, true);
         }
     })
 }
@@ -1963,7 +1979,7 @@ fn hand_back_hwmon(
 
     let count = taken.len();
     let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let failed = Arc::new(Mutex::new(Vec::<String>::new()));
     let (released_w, failed_w) = (released.clone(), failed.clone());
     let completed = run_bounded("hwmon", write_timeout, move || {
         for header in taken {
@@ -2000,7 +2016,7 @@ fn hand_back_hwmon(
             if outcome.released() {
                 released_w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             } else {
-                failed_w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                failed_w.lock().push(header.id.clone());
             }
         }
     });
@@ -2015,9 +2031,43 @@ fn hand_back_hwmon(
         );
         return HwmonRestore::WritesTimedOut(count);
     }
+    let failed = std::mem::take(&mut *failed.lock());
     HwmonRestore::HandedBack {
         released: released.load(std::sync::atomic::Ordering::SeqCst),
-        failed: failed.load(std::sync::atomic::Ordering::SeqCst),
+        failed,
+    }
+}
+
+/// Settle the nct6687d fan-control leases after the stop's hwmon hand-back
+/// (DEC-512), **bounded**, since a disarm takes the driver lock: disarm each
+/// lease this process armed whose chip had every header given back, and leave
+/// the rest armed — after a hand-back that did not finish, all of them — so
+/// the driver restores what the daemon could not. A lease left armed runs out
+/// [`LEASE_SECONDS`](ventulusd::hwmon::driver_lease::LEASE_SECONDS) after the
+/// last renewal; `ExecStopPost` disarms it first when its replay succeeds.
+fn settle_driver_leases(
+    leases: Option<&Arc<ventulusd::hwmon::driver_lease::DriverLeases>>,
+    restore: &HwmonRestore,
+    write_timeout: Duration,
+) {
+    let Some(leases) = leases.cloned() else {
+        return;
+    };
+    let (failed, all_attempted) = match restore {
+        HwmonRestore::NoController => return,
+        HwmonRestore::HandedBack { failed, .. } => (failed.clone(), true),
+        HwmonRestore::NothingTaken => (Vec::new(), true),
+        HwmonRestore::Unresolvable | HwmonRestore::WritesTimedOut(_) => (Vec::new(), false),
+    };
+    let completed = run_bounded("lease", write_timeout, move || {
+        leases.disarm_after_hand_back(&mut RealSysfsWriter, &failed, all_attempted);
+    });
+    if !completed {
+        log::error!(
+            "disarming the nct6687 fan-control lease did not finish within {}s — it \
+             runs out by itself and the driver restores the headers it saved",
+            write_timeout.as_secs()
+        );
     }
 }
 
@@ -2700,6 +2750,9 @@ async fn async_main(cli: CliOptions) {
     // its mutex — the shutdown restore and the panic hook must reach it without
     // that lock, which a wedged sysfs write can hold for good.
     let mut hwmon_handback: Option<Arc<HandBackLedger>> = None;
+    // DEC-512: the nct6687d fan-control leases, found beside the controller and
+    // held outside its mutex, like the ledger, for the stop and the panic hook.
+    let mut hwmon_leases: Option<Arc<ventulusd::hwmon::driver_lease::DriverLeases>> = None;
     // DEC-500: the board catalogue's key, read once — the CPU vendor and the
     // board's SIV. A header the driver leaves unlabelled takes the catalogue's
     // name as role evidence, so it must be in place before the descriptors are
@@ -2721,7 +2774,7 @@ async fn async_main(cli: CliOptions) {
             }
             // Keep a copy for the polling loop (needs paths for RPM/PWM reads)
             hwmon_headers_for_poll = headers.clone();
-            let ctrl = HwmonPwmController::new(
+            let mut ctrl = HwmonPwmController::new(
                 headers,
                 LeaseManager::new(),
                 Box::new(RealSysfsWriter),
@@ -2729,6 +2782,11 @@ async fn async_main(cli: CliOptions) {
             );
             keep_handback_record(ctrl.handback(), record_dir.as_deref());
             hwmon_handback = Some(ctrl.handback().clone());
+            hwmon_leases = ventulusd::hwmon::driver_lease::DriverLeases::discover(
+                &hwmon_headers_for_poll,
+                ctrl.handback().clone(),
+            );
+            ctrl.set_driver_leases(hwmon_leases.clone());
             Some(ventulusd::api::hwmon_handle::HwmonHandle::new(ctrl))
         }
         Ok(_) => {
@@ -3001,6 +3059,7 @@ async fn async_main(cli: CliOptions) {
     let _ = PANIC_RESTORE.set(PanicRestoreTargets {
         gpu_handback: app_state.cache.gpu_handback().clone(),
         hwmon_handback: hwmon_handback.clone(),
+        hwmon_leases: hwmon_leases.clone(),
     });
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
@@ -3529,11 +3588,14 @@ async fn async_main(cli: CliOptions) {
             // before the daemon took it (DEC-382) — never a hardcoded mode.
             // Bounded since 277-b, because everything that could otherwise
             // backstop a stall here runs *after* it. See `hand_back_hwmon`.
-            let _ = hand_back_hwmon(
+            let hwmon_restore = hand_back_hwmon(
                 hwmon_handback.as_ref(),
                 SHUTDOWN_TASK_TIMEOUT,
                 SHUTDOWN_TASK_TIMEOUT,
             );
+            // DEC-512: after it, from what it did — never before, so a lease
+            // is never disarmed over a header still held.
+            settle_driver_leases(hwmon_leases.as_ref(), &hwmon_restore, SHUTDOWN_TASK_TIMEOUT);
         },
     )
     .await;
@@ -6292,6 +6354,125 @@ mod tests {
         std::fs::read_to_string(p).unwrap().trim().to_string()
     }
 
+    // ── DEC-512: the nct6687d fan-control lease at the stop ──────────────────
+
+    /// An hwmon folder bound to `nct6687` with a `fan_control_watchdog`, as
+    /// nct6687d from `c779787` publishes it.
+    fn nct6687_folder(tmp: &Path) -> PathBuf {
+        use std::os::unix::fs::symlink;
+        let hw = tmp.join("hwmon4");
+        let dev = tmp.join("nct6687.2592");
+        let drv = tmp.join("drivers/nct6687");
+        for d in [&hw, &dev, &drv] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        symlink(&dev, hw.join("device")).unwrap();
+        symlink(&drv, dev.join("driver")).unwrap();
+        std::fs::write(hw.join("fan_control_watchdog"), "0\n").unwrap();
+        hw
+    }
+
+    /// Two headers on the folder, both taken, and the lease armed by one tick.
+    fn armed_nct6687(
+        hw: &Path,
+    ) -> (
+        Arc<HandBackLedger>,
+        Arc<ventulusd::hwmon::driver_lease::DriverLeases>,
+    ) {
+        let headers = vec![
+            handback_header(hw, 1, Some("99")),
+            handback_header(hw, 2, Some("99")),
+        ];
+        let (_ctrl, ledger) = controller_with_taken(headers.clone(), &["h1", "h2"]);
+        let leases =
+            ventulusd::hwmon::driver_lease::DriverLeases::discover(&headers, ledger.clone())
+                .expect("the folder holds a lease");
+        leases.renew_tick(&mut RealSysfsWriter, &Instant::now);
+        assert_eq!(
+            read_trimmed(&hw.join("fan_control_watchdog")),
+            ventulusd::hwmon::driver_lease::LEASE_SECONDS.to_string(),
+            "precondition: the lease is armed"
+        );
+        (ledger, leases)
+    }
+
+    /// [SAFETY] DEC-512: a stop that gave every header on the chip back
+    /// disarms the lease, so the driver does not later move a header found in
+    /// manual mode to the BIOS curve.
+    #[test]
+    fn the_stop_disarms_the_lease_of_a_chip_given_back_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hw = nct6687_folder(tmp.path());
+        let (ledger, leases) = armed_nct6687(&hw);
+        let restore = hand_back_hwmon(
+            Some(&ledger),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        );
+        assert_eq!(
+            restore,
+            HwmonRestore::HandedBack {
+                released: 2,
+                failed: vec![]
+            }
+        );
+        settle_driver_leases(Some(&leases), &restore, Duration::from_secs(5));
+        assert_eq!(read_trimmed(&hw.join("fan_control_watchdog")), "0");
+    }
+
+    /// [SAFETY] DEC-512: a header the stop could not give back keeps its chip's
+    /// lease armed — the driver restores it when the lease runs out — and so
+    /// does a hand-back that did not finish.
+    #[test]
+    fn a_failed_or_unfinished_hand_back_leaves_the_lease_armed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hw = nct6687_folder(tmp.path());
+        let (ledger, leases) = armed_nct6687(&hw);
+        // pwm2 stops accepting anything: both files become directories.
+        for f in ["pwm2", "pwm2_enable"] {
+            std::fs::remove_file(hw.join(f)).unwrap();
+            std::fs::create_dir(hw.join(f)).unwrap();
+        }
+        let restore = hand_back_hwmon(
+            Some(&ledger),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        );
+        assert_eq!(
+            restore,
+            HwmonRestore::HandedBack {
+                released: 1,
+                failed: vec!["h2".to_string()]
+            }
+        );
+        settle_driver_leases(Some(&leases), &restore, Duration::from_secs(5));
+        let armed = ventulusd::hwmon::driver_lease::LEASE_SECONDS.to_string();
+        assert_eq!(read_trimmed(&hw.join("fan_control_watchdog")), armed);
+
+        settle_driver_leases(
+            Some(&leases),
+            &HwmonRestore::WritesTimedOut(2),
+            Duration::from_secs(5),
+        );
+        assert_eq!(read_trimmed(&hw.join("fan_control_watchdog")), armed);
+    }
+
+    /// DEC-512: the panic restore settles the leases inside its bounded closure.
+    #[test]
+    fn the_panic_restore_disarms_the_lease_after_a_whole_hand_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hw = nct6687_folder(tmp.path());
+        let (ledger, leases) = armed_nct6687(&hw);
+        let targets: &'static PanicRestoreTargets = Box::leak(Box::new(PanicRestoreTargets {
+            gpu_handback: Arc::default(),
+            hwmon_handback: Some(ledger),
+            hwmon_leases: Some(leases),
+        }));
+        assert!(restore_panic_targets(targets, Duration::from_secs(5)));
+        assert_eq!(read_trimmed(&hw.join("fan_control_watchdog")), "0");
+        assert_eq!(read_trimmed(&hw.join("pwm1_enable")), "99");
+    }
+
     /// [SAFETY] DEC-382 (`TS-a`): a stop gives each header the daemon took the
     /// mode it found, and writes nothing else. Before DEC-382 this wrote `2` to
     /// every discovered header — `h1` would read `2` here (Thermal Cruise on an
@@ -6327,7 +6508,7 @@ mod tests {
             outcome,
             HwmonRestore::HandedBack {
                 released: 2,
-                failed: 0
+                failed: vec![]
             }
         );
         assert_eq!(read_trimmed(&d.join("pwm1_enable")), "5");
@@ -6372,7 +6553,7 @@ mod tests {
             outcome,
             HwmonRestore::HandedBack {
                 released: 1,
-                failed: 0
+                failed: vec![]
             }
         );
         assert!(ledger.shutdown_hand_back_begun());
@@ -6455,7 +6636,7 @@ mod tests {
             outcome,
             HwmonRestore::HandedBack {
                 released: 1,
-                failed: 0
+                failed: vec![]
             }
         );
         assert!(
@@ -6655,6 +6836,7 @@ mod tests {
         let targets: &'static PanicRestoreTargets = Box::leak(Box::new(PanicRestoreTargets {
             gpu_handback: Arc::default(),
             hwmon_handback: Some(ledger),
+            hwmon_leases: None,
         }));
         assert!(restore_panic_targets(targets, Duration::from_secs(5)));
         assert_eq!(read_trimmed(&tmp.path().join("pwm1_enable")), "5");
@@ -6718,6 +6900,7 @@ mod tests {
         let targets: &'static PanicRestoreTargets = Box::leak(Box::new(PanicRestoreTargets {
             gpu_handback: ledger,
             hwmon_handback: None,
+            hwmon_leases: None,
         }));
 
         assert!(restore_panic_targets(targets, Duration::from_secs(5)));
@@ -6749,6 +6932,7 @@ mod tests {
         let targets: &'static PanicRestoreTargets = Box::leak(Box::new(PanicRestoreTargets {
             gpu_handback: Arc::default(),
             hwmon_handback: Some(ledger),
+            hwmon_leases: None,
         }));
 
         let started = Instant::now();
@@ -6938,13 +7122,33 @@ mod tests {
             .find("let _ = reset_driven_gpu_fans(")
             .expect("the shutdown closure must call reset_driven_gpu_fans");
         let hwmon_at = src
-            .find("let _ = hand_back_hwmon(")
+            .find("let hwmon_restore = hand_back_hwmon(")
             .expect("the shutdown closure must call hand_back_hwmon");
         assert!(
             gpu_at < hwmon_at,
             "the GPU reset must stay AHEAD of the hwmon restore in the shutdown \
              closure — the ordering is what makes bounding both necessary, and a \
              reorder is invisible to every other assertion here"
+        );
+        // DEC-512: the leases are settled AFTER the hand-back and from its
+        // result. Settled before it, a lease would be disarmed over headers the
+        // daemon still holds, which is the one moment the driver's backstop is
+        // for; the settle tests call the helper directly, so only this sees it.
+        assert!(
+            !src[gpu_at..hwmon_at].contains("settle_driver_leases("),
+            "the driver leases must not be settled before the hwmon hand-back"
+        );
+        let settle_at = src[hwmon_at..]
+            .find("settle_driver_leases(")
+            .map(|i| hwmon_at + i)
+            .expect("the shutdown closure settles the driver leases after the hand-back");
+        assert!(
+            src[settle_at..]
+                .chars()
+                .take(200)
+                .collect::<String>()
+                .contains("&hwmon_restore"),
+            "the leases are settled from what the hand-back did"
         );
         // The helper the three of them share must still actually bound something.
         // Without this, the three assertions above pass against a `run_bounded`
