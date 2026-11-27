@@ -302,6 +302,9 @@ pub struct TakenHeader {
 struct Entry {
     enable_path: String,
     pwm_path: String,
+    /// A slow chip's header (`pwm_control::is_slow_write_chip`, DEC-511): the
+    /// shutdown hand-back, which has a deadline, gives it back last.
+    slow_write: bool,
     /// What the header was doing before the daemon first took it.
     ///
     /// Set on the first take and **never overwritten**. A firmware reclaim, a
@@ -364,6 +367,7 @@ impl HandBackLedger {
                     Entry {
                         enable_path,
                         pwm_path: h.pwm_path.clone(),
+                        slow_write: crate::hwmon::pwm_control::is_slow_write_chip(&h.chip_name),
                         original: None,
                         taken: false,
                         failure_logged: false,
@@ -493,7 +497,9 @@ impl HandBackLedger {
             .map(|e| taken(id, e))
     }
 
-    /// Every header the daemon holds, waiting at most `timeout` for the lock.
+    /// Every header the daemon holds, waiting at most `timeout` for the lock —
+    /// by id, a slow chip's headers last (DEC-511): the shutdown restore has a
+    /// deadline, and one it does not reach waits for `ExecStopPost`.
     ///
     /// For the shutdown restore and the panic hook, which must not wait on a lock
     /// without a bound. `None` means the lock could not be taken in time — which
@@ -501,14 +507,14 @@ impl HandBackLedger {
     /// beyond a tmpfs write; `ExecStopPost` replays the record either way.
     pub fn try_taken(&self, timeout: Duration) -> Option<Vec<TakenHeader>> {
         let state = self.state.try_lock_for(timeout)?;
-        let mut out: Vec<TakenHeader> = state
+        let mut out: Vec<(bool, TakenHeader)> = state
             .entries
             .iter()
             .filter(|(_, e)| e.taken)
-            .map(|(id, e)| taken(id, e))
+            .map(|(id, e)| (e.slow_write, taken(id, e)))
             .collect();
-        out.sort_by(|a, b| a.id.cmp(&b.id));
-        Some(out)
+        out.sort_by(|(a_slow, a), (b_slow, b)| (a_slow, &a.id).cmp(&(b_slow, &b.id)));
+        Some(out.into_iter().map(|(_, h)| h).collect())
     }
 
     /// Record that `id` was given back: firmware has it, or it runs at full speed.
@@ -581,7 +587,9 @@ fn write_record(state: &mut LedgerState) {
 
 fn render_record(entries: &HashMap<String, Entry>) -> String {
     let mut held: Vec<&Entry> = entries.values().filter(|e| e.taken).collect();
-    held.sort_by(|a, b| a.enable_path.cmp(&b.enable_path));
+    // `ExecStopPost` replays the lines in order, so a slow chip's go last
+    // (DEC-511), as in `HandBackLedger::try_taken`.
+    held.sort_by(|a, b| (a.slow_write, &a.enable_path).cmp(&(b.slow_write, &b.enable_path)));
     let mut out = String::from(RECORD_HEADER);
     out.push('\n');
     for e in held {
@@ -918,6 +926,54 @@ mod tests {
             ledger.taken_header("pwm2").map(|t| t.action),
             Some(HandBack::Mode(5))
         );
+    }
+
+    /// DEC-511: `ExecStopPost` replays the record line by line, so a slow
+    /// chip's line comes last, though its path sorts first (`hwmon10` < `hwmon3`).
+    #[test]
+    fn the_record_replays_a_slow_chip_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join(RECORD_FILE_NAME);
+        let ryujin_en = "/sys/class/hwmon/hwmon10/pwm1_enable";
+        let mut ryujin = header("ryujin", Some(ryujin_en));
+        ryujin.chip_name = "rog_ryujin".into();
+        let ledger = HandBackLedger::new(&[ryujin, header("pwm2", Some(EN))]);
+        ledger.set_record_path(record.clone());
+        assert!(ryujin_en < EN, "precondition: by path the cooler is first");
+        ledger.note_take("ryujin", Some(HandBack::Mode(2)));
+        ledger.note_take("pwm2", Some(HandBack::Mode(5)));
+        let body = std::fs::read_to_string(&record).unwrap();
+        let firsts: Vec<&str> = body
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| l.split('\t').next().unwrap())
+            .collect();
+        assert_eq!(firsts, [EN, ryujin_en]);
+    }
+
+    /// DEC-511: the shutdown hand-back has a deadline, so a slow chip's header
+    /// — a Ryujin III's pump source change takes a second or more — is given
+    /// back after every other, though its id sorts first.
+    #[test]
+    fn the_shutdown_hand_back_reaches_a_slow_chip_last() {
+        let mut ryujin = header("hwmon:rog_ryujin:dev:pwm1:Pump speed", Some(EN));
+        ryujin.chip_name = "rog_ryujin".into();
+        let mut sio = header("hwmon:w83627ehf:dev:pwm1:pwm1", Some(EN));
+        sio.chip_name = "w83627ehf".into();
+        let ledger = HandBackLedger::new(&[ryujin.clone(), sio.clone()]);
+        assert!(
+            ryujin.id < sio.id,
+            "precondition: by id the cooler is first"
+        );
+        ledger.note_take(&ryujin.id, Some(HandBack::Mode(2)));
+        ledger.note_take(&sio.id, Some(HandBack::Mode(5)));
+        let order: Vec<String> = ledger
+            .try_taken(Duration::from_millis(100))
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(order, [sio.id, ryujin.id]);
     }
 
     #[test]

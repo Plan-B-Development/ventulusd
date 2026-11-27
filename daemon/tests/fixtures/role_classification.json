@@ -10,6 +10,7 @@
     {"name": "aio_header_by_label", "source": "hwmon", "member_id": "hwmon:nct6798:0000:pwm4:AIO", "member_label": "AIO Fan", "role": "cpu_or_pump"},
     {"name": "kraken_pump_bare_label", "source": "hwmon", "member_id": "hwmon:z53:0000:pwm1:pwm1", "member_label": "pwm1", "role": "cpu_or_pump"},
     {"name": "aquacomputer_pump_bare_label", "source": "hwmon", "member_id": "hwmon:d5next:0000:pwm1:pwm1", "member_label": "pwm1", "role": "cpu_or_pump"},
+    {"name": "asus_rog_ryujin_internal_fan", "source": "hwmon", "member_id": "hwmon:rog_ryujin:0003:0B05:1ADA.0004:pwm2:Internal fan speed", "member_label": "Internal fan speed", "role": "cpu_or_pump"},
     {"name": "radiator_chassis_fan", "source": "hwmon", "member_id": "hwmon:it8696:0000:pwm2:CHA_FAN", "member_label": "Radiator Top", "role": "chassis"},
     {"name": "renamed_pump_daemon_label_wins", "source": "hwmon", "member_id": "hwmon:nct6798:0000:pwm3:PUMP", "member_label": "Radiator Top", "role": "cpu_or_pump"},
     {"name": "renamed_cpu_header_daemon_label_wins", "source": "hwmon", "member_id": "hwmon:nct6798:0000:pwm1:CPU_OPT", "member_label": "Front Intake", "role": "cpu_or_pump"},

@@ -448,6 +448,36 @@
       "is_aio": false,
       "role": "unknown",
       "pump_protected": false
+    },
+    {
+      "name": "asus_rog_ryujin_pump",
+      "why": "DEC-511: the ASUS ROG Ryujin II/III (asus_rog_ryujin, hwmon name rog_ryujin) is a liquid cooler; the driver labels its fans (asus_rog_ryujin.c rog_ryujin_speed_label). pwm1 is the pump, by its own label and by chip mapping.",
+      "chip_name": "rog_ryujin",
+      "pwm_index": 1,
+      "label": "Pump speed",
+      "is_aio": true,
+      "role": "pump",
+      "pump_protected": true
+    },
+    {
+      "name": "asus_rog_ryujin_internal_fan_is_the_coolers_fan",
+      "why": "DEC-511: the ASUS ROG Ryujin II/III (asus_rog_ryujin, hwmon name rog_ryujin) is a liquid cooler; the driver labels its fans (asus_rog_ryujin.c rog_ryujin_speed_label). pwm2 is the pump block's internal fan: a label no rule names, so the cooler's chip mapping applies.",
+      "chip_name": "rog_ryujin",
+      "pwm_index": 2,
+      "label": "Internal fan speed",
+      "is_aio": true,
+      "role": "radiator_fan",
+      "pump_protected": false
+    },
+    {
+      "name": "asus_rog_ryujin_ii_controller_fans",
+      "why": "DEC-511: the ASUS ROG Ryujin II/III (asus_rog_ryujin, hwmon name rog_ryujin) is a liquid cooler; the driver labels its fans (asus_rog_ryujin.c rog_ryujin_speed_label). pwm3 (Ryujin II only) drives its fan controller's four fans, labelled by fan3.",
+      "chip_name": "rog_ryujin",
+      "pwm_index": 3,
+      "label": "Controller fan 1 speed",
+      "is_aio": true,
+      "role": "radiator_fan",
+      "pump_protected": false
     }
   ]
 }

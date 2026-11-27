@@ -1148,7 +1148,11 @@ None can be turned off; the only setting is the coolant limit.
   not, so an imported profile, or one written by another client, is still started
   by the tray or at boot. While the daemon holds the switch, a fan no profile
   controls has nothing driving it. When the daemon gives the switch back, the BIOS
-  takes every fan, including any a profile still controls. Two mechanisms cover the
+  takes every fan, including any a profile still controls. An ASUS ROG Ryujin III's
+  pump moves to the cooler's USB control once the daemon sets its speed, and only
+  Linux 7.5's `pwm1_enable` moves it back to the motherboard header: with it the pump
+  goes back as it was found; on an older kernel it stays at its exit speed until the
+  cooler loses power, which the daemon logs as a warning at startup. Two mechanisms cover the
   hand-back. The daemon does it **in-process** on every stop it receives: `SIGTERM`
   (`systemctl stop` or `restart`, a reboot), `SIGINT` (Ctrl-C when run in a
   terminal), the watchdog's `SIGTERM`, and its own exit when a task it cannot run

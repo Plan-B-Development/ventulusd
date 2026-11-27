@@ -33,6 +33,7 @@
 //!     `kraken2024elite` (kernel 7.3+; same `KRAKEN2023` kind, DEC-423)
 //!   - NZXT Kraken2 driver → `kraken2`
 //!   - Aquacomputer family → `d5next`, `highflownext`, `leakshield`, …
+//!   - ASUS ROG Ryujin II / III → `rog_ryujin` (`asus_rog_ryujin.c`, DEC-511)
 
 /// hwmon `name` strings for liquid coolers / pumps. Drives the `is_aio` header
 /// flag and `aio_hwmon.present`. Fan/RGB controllers (`corsaircpro`,
@@ -55,7 +56,50 @@ const LIQUID_COOLER_CHIPS: &[&str] = &[
     "d5next",
     "highflownext",
     "leakshield",
+    // DEC-511 (`DRV-d`): ASUS ROG Ryujin II and III (`asus_rog_ryujin`; the III
+    // from 7.3). pwm1 is the pump ("Pump speed", already a pump by label), pwm2
+    // the pump block's internal fan, pwm3 the Ryujin II's fan controller. Its one
+    // temperature is labelled "Coolant temp", so it needs no chip coolant rule.
+    ROG_RYUJIN_CHIP,
 ];
+
+/// The hwmon `name` of the `asus_rog_ryujin` driver's devices (DEC-511).
+pub const ROG_RYUJIN_CHIP: &str = "rog_ryujin";
+
+/// The pump headers of every ASUS ROG Ryujin III whose driver cannot give the
+/// pump back to its motherboard header (DEC-511, `DRV-d`).
+///
+/// [SAFETY] The Ryujin III's pump either follows the PWM of the motherboard
+/// header its 4-pin cable is plugged into or runs at the duty set over USB, and
+/// a `pwm1` write selects USB (`743b4481b611`, in 7.3.5 and 7.4; before it a
+/// `pwm2` write did too). The switch back is `pwm1_enable`, from Linux 7.5
+/// (hwmon-next "hwmon: (asus_rog_ryujin) Add pwm1_enable for the Ryujin III
+/// pump"). Without it nothing hands the pump back: it stays on USB, at the duty
+/// the daemon's exit floor leaves it (DEC-388), until the cooler loses power.
+/// With it, the generic found-mode hand-back gives it back (DEC-382).
+///
+/// A device qualifies when its `pwm1` has no enable file and it has no `pwm3`:
+/// the Ryujin II has a `pwm3` (its fan controller) and no pump source to lose.
+pub fn ryujin_pumps_without_hand_back<'a>(
+    headers: impl IntoIterator<Item = &'a crate::hwmon::pwm_discovery::PwmHeaderDescriptor>,
+) -> Vec<&'a crate::hwmon::pwm_discovery::PwmHeaderDescriptor> {
+    let ryujin: Vec<_> = headers
+        .into_iter()
+        .filter(|h| h.chip_name.eq_ignore_ascii_case(ROG_RYUJIN_CHIP))
+        .collect();
+    let mut pumps: Vec<_> = ryujin
+        .iter()
+        .copied()
+        .filter(|h| h.pwm_index == 1 && !h.supports_enable)
+        .filter(|pump| {
+            !ryujin
+                .iter()
+                .any(|h| h.device_id == pump.device_id && h.pwm_index == 3)
+        })
+        .collect();
+    pumps.sort_by(|a, b| a.id.cmp(&b.id));
+    pumps
+}
 
 /// Chips whose temperature channel is **unambiguously** the coolant temp, so a
 /// coolant sensor can be classified from the chip name alone. NZXT Kraken
@@ -217,6 +261,63 @@ mod tests {
             missing.is_empty(),
             "cooler chips with no vector in header_role_classification.json: {missing:?}"
         );
+    }
+
+    /// DEC-511: the ASUS ROG Ryujin is a liquid cooler, so its pump channel
+    /// maps to `Pump` and its fan channels carry the cooler floor.
+    #[test]
+    fn the_asus_rog_ryujin_is_a_liquid_cooler() {
+        assert!(is_liquid_cooler_chip("rog_ryujin"));
+        assert!(is_liquid_cooler_chip("ROG_RYUJIN"));
+        assert!(!is_nzxt_kraken3_chip("rog_ryujin"));
+        // Its coolant channel classifies by its label, as before.
+        assert!(is_coolant_sensor("rog_ryujin", "Coolant temp"));
+    }
+
+    fn ryujin(
+        device: &str,
+        idx: u8,
+        enable: bool,
+    ) -> crate::hwmon::pwm_discovery::PwmHeaderDescriptor {
+        crate::hwmon::pwm_discovery::PwmHeaderDescriptor {
+            id: format!("hwmon:rog_ryujin:{device}:pwm{idx}:x"),
+            chip_name: "rog_ryujin".into(),
+            device_id: device.into(),
+            pwm_index: idx,
+            supports_enable: enable,
+            ..Default::default()
+        }
+    }
+
+    /// [SAFETY] DEC-511: which Ryujin pumps cannot be handed back — a III
+    /// (no `pwm3`) whose `pwm1` has no enable file. Not one with it (7.5), not
+    /// a Ryujin II (it has a `pwm3`), and not any other chip's pwm1.
+    #[test]
+    fn only_a_ryujin_iii_without_pwm1_enable_cannot_hand_its_pump_back() {
+        let iii_old = [ryujin("A", 1, false), ryujin("A", 2, false)];
+        let found = ryujin_pumps_without_hand_back(&iii_old);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pwm_index, 1);
+
+        let iii_75 = [ryujin("A", 1, true), ryujin("A", 2, false)];
+        assert!(ryujin_pumps_without_hand_back(&iii_75).is_empty());
+
+        let ii = [
+            ryujin("B", 1, false),
+            ryujin("B", 2, false),
+            ryujin("B", 3, false),
+        ];
+        assert!(ryujin_pumps_without_hand_back(&ii).is_empty());
+
+        // Per device: a Ryujin II beside a Ryujin III does not hide the III.
+        let both: Vec<_> = ii.iter().chain(iii_old.iter()).cloned().collect();
+        let found = ryujin_pumps_without_hand_back(&both);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].device_id, "A");
+
+        let mut other = ryujin("C", 1, false);
+        other.chip_name = "z53".into();
+        assert!(ryujin_pumps_without_hand_back([&other]).is_empty());
     }
 
     #[test]

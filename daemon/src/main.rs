@@ -1562,8 +1562,9 @@ fn apply_exit_floor(
             complete.store(false, SeqCst);
             log::error!(
                 "hwmon exit floor did not finish within {}s — headers it had not reached \
-                 keep their last duty (an ARCTIC fan hub, written last, answers each write in \
-                 up to ~0.6 s, so a slow device is not necessarily a dead one)",
+                 keep their last duty (a USB fan hub or cooler is written last: an ARCTIC hub \
+                 answers each write in up to ~0.6 s and an ASUS Ryujin in up to ~3 s, so a \
+                 slow device is not necessarily a dead one)",
                 step_timeout.as_secs()
             );
         }

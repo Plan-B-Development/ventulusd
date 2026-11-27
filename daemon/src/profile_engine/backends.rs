@@ -3038,8 +3038,9 @@ impl SafetyWriteBackend for HwmonBackend {
                 log::error!(
                     "THERMAL SAFETY: hwmon force_all_with_floor still in flight after {}s — \
                      headers it has not reached yet keep their last duty until it does \
-                     (an ARCTIC fan hub is written last, and answers each write in up to \
-                     ~0.6 s, so a slow device is not necessarily a dead one)",
+                     (a USB fan hub or cooler is written last: an ARCTIC hub answers each \
+                     write in up to ~0.6 s and an ASUS Ryujin in up to ~3 s, so a slow \
+                     device is not necessarily a dead one)",
                     WRITE_JOIN_BUDGET.as_secs()
                 );
             }

@@ -7,6 +7,17 @@ rename. Version numbers carry on from Control-OFC.
 
 ### Fixed
 
+- **The ASUS ROG Ryujin II and III are recognised as liquid coolers.** Their headers are
+  flagged as an AIO, the pump channel keeps its pump protection by chip as well as by its
+  label, and every fan channel gets the 30 % pump/CPU floor, as a Kraken's does. On a
+  Ryujin III, setting the pump's speed moves the pump from its motherboard header to the
+  cooler's USB control. Linux 7.5's `pwm1_enable` moves it back, and with it the daemon
+  hands the pump back to its header as it found it. On an older kernel nothing can: the
+  daemon now logs a warning at startup, and when it stops it leaves the pump on USB at
+  its exit speed. Because a Ryujin write can take a second or more, the thermal
+  emergency, the exit floor and the shutdown hand-back now write the cooler after the
+  motherboard headers, as they already did an ARCTIC fan hub.
+
 - **An MSI pump on the kernel's own `nct6683` driver is protected as a pump.** Linux 7.5
   will make the NCT6687D-R's fan headers writable under the in-kernel driver, which
   publishes no fan labels, so the daemon would have treated the pump header as an

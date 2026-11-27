@@ -49,15 +49,29 @@ const PWM_ENABLE_MANUAL: &str = "1";
 /// at that value is not a zero nobody chose, so it is left alone.
 const SHARED_REPORT_CHIPS: &[&str] = &["arctic_fan"];
 
-/// True for a [`SHARED_REPORT_CHIPS`] chip. Such a chip's writes are also slow
-/// and serialised: each is a USB report that waits for the device's ACK — measured by the driver's author at up to
-/// ~0.56 s, with a 1 s timeout — and the first write after probe or resume also
-/// primes its siblings (DEC-425). The thermal force and the exit floor write
-/// these LAST (DEC-450, `BRD-t`), so a fan hub's round-trips never stand between an
-/// emergency and the motherboard's headers, where the CPU fan and the pump
-/// usually are. A Super-I/O write is a register write and returns at once.
+/// True for a [`SHARED_REPORT_CHIPS`] chip, whose first write after probe or
+/// resume primes its siblings (DEC-425).
 fn is_shared_report_chip(chip_name: &str) -> bool {
     SHARED_REPORT_CHIPS.contains(&chip_name)
+}
+
+/// True for a chip whose writes are slow USB round-trips, which the thermal
+/// force, the exit floor and the shutdown hand-back write LAST (DEC-450,
+/// `BRD-t`; DEC-511), so they never stand between an emergency and the
+/// motherboard's headers, where the CPU fan and the pump usually are. A
+/// Super-I/O write is a register write and returns at once.
+///
+/// * The [`SHARED_REPORT_CHIPS`]: each write is a USB report that waits for the
+///   device's ACK — measured by the driver's author at up to ~0.56 s, with a 1 s
+///   timeout — and the first one after probe or resume also primes its siblings.
+/// * The ASUS ROG Ryujin (`rog_ryujin`, DEC-511): each duty write first fetches
+///   the cooler's duty report, and a write that moves the Ryujin III's pump
+///   between its header and USB waits 1 s after the previous such change, then
+///   polls until the report shows it, up to 2 s (hwmon-next, for 7.5): 0.95 to
+///   1.07 s each, measured.
+pub(crate) fn is_slow_write_chip(chip_name: &str) -> bool {
+    is_shared_report_chip(chip_name)
+        || chip_name.eq_ignore_ascii_case(crate::hwmon::aio::ROG_RYUJIN_CHIP)
 }
 
 /// What a sibling channel whose cached duty is an unchosen 0 is set to before
@@ -451,7 +465,7 @@ pub fn forced_target_ids_of<'a>(
     let mut targets: Vec<&PwmHeaderDescriptor> =
         headers.into_iter().filter(|h| h.is_writable).collect();
     // Stable: each group keeps `headers()` order.
-    targets.sort_by_key(|h| is_shared_report_chip(&h.chip_name));
+    targets.sort_by_key(|h| is_slow_write_chip(&h.chip_name));
     targets.into_iter().map(|h| h.id.clone()).collect()
 }
 
@@ -463,6 +477,19 @@ impl HwmonPwmController {
         cache: Arc<StateCache>,
     ) -> Self {
         let handback = Arc::new(HandBackLedger::new(&headers));
+        // [SAFETY] DEC-511: say so before anything takes the pump, once per
+        // controller, which is once per discovery.
+        for pump in crate::hwmon::aio::ryujin_pumps_without_hand_back(&headers) {
+            log::warn!(
+                "hwmon {}: this ASUS ROG Ryujin III's driver has no pwm1_enable (it arrives \
+                 in Linux 7.5), so the daemon cannot give the pump back to its motherboard \
+                 header: once anything sets the pump's speed (a profile, a test, a thermal \
+                 emergency) or, before Linux 7.3.5, the internal fan's, the cooler runs the \
+                 pump at the duty set over USB, and when the daemon stops it stays there \
+                 until the cooler loses power",
+                pump.id
+            );
+        }
         let header_map: HashMap<String, PwmHeaderDescriptor> =
             headers.into_iter().map(|h| (h.id.clone(), h)).collect();
 
@@ -515,14 +542,14 @@ impl HwmonPwmController {
             self.exit_min.insert(h.id.clone(), min);
         }
         let mut ids: Vec<String> = self.exit_record.keys().cloned().collect();
-        // By id, with a slow shared-report chip's headers last (`BRD-t`): the
-        // step has a deadline, and a header it has not reached keeps its last
-        // duty, so the fast headers go first.
+        // By id, with a slow chip's headers last (`BRD-t`, DEC-511): the step
+        // has a deadline, and a header it has not reached keeps its last duty, so
+        // the fast headers go first.
         ids.sort_by_cached_key(|id| {
             let slow = self
                 .headers
                 .get(id)
-                .is_some_and(|h| is_shared_report_chip(&h.chip_name));
+                .is_some_and(|h| is_slow_write_chip(&h.chip_name));
             (slow, id.clone())
         });
         let mut out = Vec::with_capacity(ids.len());
@@ -768,9 +795,9 @@ impl HwmonPwmController {
     }
 
     /// The header ids the thermal force actually drives — every **writable**
-    /// header, in `headers()` order, except that the headers of a slow
-    /// shared-report chip come after all the others (DEC-450,
-    /// [`is_shared_report_chip`]). The force writes in this order; its
+    /// header, in `headers()` order, except that the headers of a slow chip
+    /// come after all the others (DEC-450, DEC-511, [`is_slow_write_chip`]).
+    /// The force writes in this order; its
     /// other readers use the ids as a set.
     ///
     /// [SAFETY] `OFN-ad`, DEC-372; `OFN-ah`/`OFN-ak`, DEC-376. This is the ONE
@@ -4715,6 +4742,240 @@ mod tests {
                 "{path} was not raised to the floor"
             );
         }
+    }
+
+    // ── DEC-511 (`DRV-d`): ASUS ROG Ryujin III pump source ─────────────────
+
+    const RYUJIN_DIR: &str = "/sys/class/hwmon/hwmon9";
+
+    /// The Ryujin III's pump as `asus_rog_ryujin` presents it: `pwm1_enable` is
+    /// the pump source (1 = the duty set over USB, 2 = the internal controller
+    /// following the motherboard header), any other value is `EINVAL`, and a
+    /// `pwm1` write selects USB. `None` for `pwm1_enable` models a kernel
+    /// before 7.5, where the file does not exist and nothing selects the header
+    /// again.
+    #[derive(Clone)]
+    struct RyujinIii {
+        source: Arc<Mutex<Option<u8>>>,
+        duty: Arc<Mutex<u8>>,
+        writes: WriteLog,
+    }
+
+    impl RyujinIii {
+        fn new(enable: Option<u8>) -> Self {
+            Self {
+                source: Arc::new(Mutex::new(enable)),
+                // The cooler reports 40 % after power-on.
+                duty: Arc::new(Mutex::new(102)),
+                writes: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+        fn on_usb(&self) -> bool {
+            *self.source.lock() == Some(1)
+        }
+    }
+
+    impl SysfsWriter for RyujinIii {
+        fn write_file(&mut self, path: &str, value: &str) -> Result<(), HwmonError> {
+            self.writes.lock().push((path.into(), value.into()));
+            let v = value.trim();
+            if path == format!("{RYUJIN_DIR}/pwm1_enable") {
+                let mut source = self.source.lock();
+                if source.is_none() {
+                    return Err(HwmonError::WriteError {
+                        path: path.into(),
+                        message: "No such file or directory (os error 2)".into(),
+                    });
+                }
+                return match v {
+                    "1" | "2" => {
+                        *source = v.parse().ok();
+                        Ok(())
+                    }
+                    _ => Err(HwmonError::WriteError {
+                        path: path.into(),
+                        message: "Invalid argument (os error 22)".into(),
+                    }),
+                };
+            }
+            if path == format!("{RYUJIN_DIR}/pwm1") {
+                *self.duty.lock() = v.parse().expect("a raw duty");
+                // `743b4481b611`: a pump duty write selects USB.
+                let mut source = self.source.lock();
+                if source.is_some() {
+                    *source = Some(1);
+                }
+                return Ok(());
+            }
+            Ok(())
+        }
+        fn read_file(&self, path: &str) -> Result<String, HwmonError> {
+            let missing = || HwmonError::ReadError {
+                path: path.into(),
+                message: "No such file or directory (os error 2)".into(),
+            };
+            if path == format!("{RYUJIN_DIR}/pwm1_enable") {
+                return self
+                    .source
+                    .lock()
+                    .map(|s| format!("{s}\n"))
+                    .ok_or_else(missing);
+            }
+            if path == format!("{RYUJIN_DIR}/pwm1") {
+                return Ok(format!("{}\n", self.duty.lock()));
+            }
+            Err(missing())
+        }
+    }
+
+    fn ryujin_header(idx: u8, enable: bool) -> PwmHeaderDescriptor {
+        let label = if idx == 1 {
+            "Pump speed"
+        } else {
+            "Internal fan speed"
+        };
+        PwmHeaderDescriptor {
+            id: format!("hwmon:rog_ryujin:0003:0B05:1ADA.0004:pwm{idx}:{label}"),
+            label: label.into(),
+            chip_name: "rog_ryujin".into(),
+            device_id: "0003:0B05:1ADA.0004".into(),
+            pwm_index: idx,
+            supports_enable: enable,
+            pwm_path: format!("{RYUJIN_DIR}/pwm{idx}"),
+            enable_path: enable.then(|| format!("{RYUJIN_DIR}/pwm{idx}_enable")),
+            rpm_available: false,
+            rpm_path: None,
+            is_aio: true,
+            role: crate::hwmon::roles::HeaderRole::Pump,
+            role_source: crate::hwmon::roles::RoleSource::Label,
+            ..make_header("x", "x", 0)
+        }
+    }
+
+    fn ryujin_controller(fake: &RyujinIii, enable: bool) -> HwmonPwmController {
+        HwmonPwmController::new(
+            vec![ryujin_header(1, enable), ryujin_header(2, false)],
+            LeaseManager::new(),
+            Box::new(fake.clone()),
+            Arc::new(StateCache::new()),
+        )
+    }
+
+    /// [SAFETY] DEC-511: with Linux 7.5's `pwm1_enable`, a Ryujin III pump the
+    /// daemon found on its motherboard header goes back to it — the generic
+    /// found-mode hand-back (DEC-382), with no driver rule in the way.
+    #[test]
+    fn a_ryujin_iii_pump_found_on_its_header_is_handed_back_to_it() {
+        let fake = RyujinIii::new(Some(2));
+        let mut ctrl = ryujin_controller(&fake, true);
+        let pump = ryujin_header(1, true).id;
+        assert!(
+            crate::hwmon::aio::ryujin_pumps_without_hand_back(ctrl.headers()).is_empty(),
+            "a pump that can be handed back is not one to warn about"
+        );
+        let lease = engine_lease(&mut ctrl);
+
+        ctrl.set_pwm(&pump, 60, &lease).unwrap();
+        assert!(
+            fake.on_usb(),
+            "precondition: the take moved the pump to USB"
+        );
+        assert_eq!(
+            ctrl.handback.taken_header(&pump).map(|t| t.action),
+            Some(HandBack::Mode(2))
+        );
+
+        let outcome = ctrl.hand_back(&pump, &lease).unwrap();
+        assert_eq!(outcome, Some(HandBackOutcome::Restored));
+        assert_eq!(*fake.source.lock(), Some(2), "back on its header");
+        assert!(!ctrl.handback.is_taken(&pump));
+    }
+
+    /// DEC-511: a pump already on USB when the daemon found it (the driver
+    /// reloaded, another tool) goes back to USB at the duty it had.
+    #[test]
+    fn a_ryujin_iii_pump_found_on_usb_is_handed_back_on_usb_at_its_duty() {
+        let fake = RyujinIii::new(Some(1));
+        *fake.duty.lock() = 140;
+        let mut ctrl = ryujin_controller(&fake, true);
+        let pump = ryujin_header(1, true).id;
+        let lease = engine_lease(&mut ctrl);
+        ctrl.set_pwm(&pump, 60, &lease).unwrap();
+        assert_eq!(
+            ctrl.handback.taken_header(&pump).map(|t| t.action),
+            Some(HandBack::Manual(140))
+        );
+        assert_eq!(
+            ctrl.hand_back(&pump, &lease).unwrap(),
+            Some(HandBackOutcome::Restored)
+        );
+        assert!(fake.on_usb());
+        assert_eq!(*fake.duty.lock(), 140);
+    }
+
+    /// [SAFETY] DEC-511: before 7.5 there is nothing to hand back — the pump is
+    /// never in the ledger, the controller names it as one it cannot give back
+    /// (and logs that at construction), and a stop leaves it at the exit
+    /// floor's duty (DEC-388), never lower than the daemon left it.
+    #[test]
+    fn a_ryujin_iii_pump_without_pwm1_enable_is_named_and_kept_at_its_exit_duty() {
+        let fake = RyujinIii::new(None);
+        let mut ctrl = ryujin_controller(&fake, false);
+        let pump = ryujin_header(1, false).id;
+        let named: Vec<&str> = crate::hwmon::aio::ryujin_pumps_without_hand_back(ctrl.headers())
+            .into_iter()
+            .map(|h| h.id.as_str())
+            .collect();
+        assert_eq!(named, [pump.as_str()]);
+
+        let lease = engine_lease(&mut ctrl);
+        ctrl.set_pwm(&pump, 35, &lease).unwrap();
+        assert!(
+            !ctrl.handback.is_taken(&pump),
+            "no mode switch, nothing taken"
+        );
+        assert_eq!(ctrl.hand_back(&pump, &lease).unwrap(), None);
+
+        let out = ctrl.apply_exit_floor(50);
+        assert_eq!(out.len(), 1);
+        assert_eq!(*fake.duty.lock(), percent_to_raw(50));
+    }
+
+    /// [SAFETY] DEC-511: the thermal force and the exit floor write a Ryujin —
+    /// whose writes are USB round-trips, a pump-source change 1 s or more —
+    /// after every other header, as they do an ARCTIC hub (DEC-450). A Winbond
+    /// chip sorts after `rog_ryujin` by name, so name order alone would write
+    /// the cooler first.
+    #[test]
+    fn the_force_and_the_exit_floor_write_a_ryujin_last() {
+        let sysfs = OrderedSysfs::default();
+        let mut sio = make_header("hwmon:w83627ehf:w83627ehf.656:pwm1:pwm1", "pwm1", 0);
+        sio.chip_name = "w83627ehf".into();
+        sio.supports_enable = false;
+        sio.enable_path = None;
+        sio.pwm_path = "/sys/class/hwmon/hwmon1/pwm1".into();
+        let pump = ryujin_header(1, false);
+        let mut ctrl = HwmonPwmController::new(
+            vec![pump.clone(), sio.clone()],
+            LeaseManager::new(),
+            Box::new(sysfs.clone()),
+            Arc::new(StateCache::new()),
+        );
+        assert_eq!(
+            header_order(&pump).cmp(&header_order(&sio)),
+            std::cmp::Ordering::Less,
+            "precondition: by name the cooler would go first"
+        );
+        assert_eq!(ctrl.forced_target_ids(), [sio.id.clone(), pump.id.clone()]);
+
+        let lease = engine_lease(&mut ctrl);
+        for id in [&pump.id, &sio.id] {
+            ctrl.set_pwm(id, 20, &lease).unwrap();
+        }
+        sysfs.writes.lock().clear();
+        let out = ctrl.apply_exit_floor(50);
+        let order: Vec<&str> = out.iter().map(|w| w.header_id.as_str()).collect();
+        assert_eq!(order, [sio.id.as_str(), pump.id.as_str()]);
     }
 
     /// DEC-451 with the exit floor off (the user's 2026-09-29 choice): the
