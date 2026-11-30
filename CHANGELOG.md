@@ -5,6 +5,11 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+## [5.7.0] — 2026-11-30
+
+Pairs with `ventulus` >= v2.23.0; ventulus 6.2.0 is the matching GUI release, and warns on the
+Hardware page where a Ryujin III pump cannot be handed back.
+
 ### Added
 
 - **On an MSI board with a current out-of-tree `nct6687d` driver, the driver now backs up
