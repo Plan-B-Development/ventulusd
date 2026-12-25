@@ -5,6 +5,22 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+### Added
+
+- **The daemon notices a management controller (BMC).** On server and some workstation
+  boards a BMC runs the fans, while the board's fan chip still accepts writes that move
+  nothing. `GET /diagnostics/hardware` now carries an optional `bmc` object when the kernel
+  has an IPMI interface or an ASPEED chip is on the PCI bus. The readiness list gains an
+  information item, `bmc_present`. It becomes a warning, `bmc_may_own_fans`, when every fan
+  speed on a chip with writable headers reads 0 RPM. Neither blocks control. Detection only
+  reads sysfs: the daemon never talks to a BMC or controls fans through one.
+- **ASUS Pro WS workstation boards get the right advice when their fan chip does not bind.**
+  Their firmware reserves the chip, and `nct6775` reaches it only on a kernel that lists the
+  board: Linux 6.4 for the Pro WS W680-ACE (both models), W790-ACE and W790E-SAGE SE, 6.13
+  for the 665-ACE and 600M-CL, 7.0 for the WRX90E-SAGE SE, 7.1 for the W480-ACE. On an older
+  kernel the hardware report now says which one is needed, instead of telling you to load a
+  driver that is already there. Fan control itself is unchanged.
+
 ### Fixed
 
 - **A Lenovo ThinkStation P8's memory temperatures no longer count as CPU temperatures.**

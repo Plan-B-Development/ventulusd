@@ -316,6 +316,13 @@ fn compute_hardware_assessment(state: &AppState) -> crate::hwmon::readiness::Har
         .map(|v| v.len())
         .unwrap_or(0);
 
+    // DEC-513: is a BMC present, and if so, does a chip the daemon could write
+    // read 0 RPM on every fan?
+    let (bmc, silent_fan_chips) = crate::hwmon::bmc::assess(
+        std::path::Path::new(crate::hwmon::kernel_security::SYS_ROOT),
+        state.hwmon_controller.as_ref().map_or(&[], |c| c.headers()),
+    );
+
     // Persisted selections (Phase 5): present iff the stored id is in the live
     // set — a set-but-absent selection drives the readiness "missing" items.
     let runtime = crate::runtime_config::RuntimeConfig::load_from(&state.runtime_config_path);
@@ -338,6 +345,8 @@ fn compute_hardware_assessment(state: &AppState) -> crate::hwmon::readiness::Har
         selected_mb_present,
         pwm_verified,
         pwm_failed,
+        bmc,
+        silent_fan_chips,
     };
 
     let items = build_readiness(&inputs);
@@ -607,13 +616,14 @@ fn build_superio_probe_response(
                 crate::hwmon::kernel_warnings::read_kernel_release().as_deref(),
             );
             for p in &probed {
-                let chip = probed_to_superio_chip(
+                let mut chip = probed_to_superio_chip(
                     p,
                     guard_declines,
                     kernel,
                     report.signed_modules_only,
                     &|m| superio::module_taint_out_of_tree(m) == Some(true),
                 );
+                apply_board_note(&mut chip, &report, kernel.is_some());
                 // Fold a probe hit into an existing same-name passive card
                 // (union the PortProbe evidence) rather than emitting a duplicate
                 // — the same physical chip can surface both passively (DMI/kmsg,
@@ -775,6 +785,21 @@ fn pick_probe_bases(
         .copied()
         .filter(|&b| !superio_probe::base_claimed(ioports, b))
         .collect())
+}
+
+/// Give a probed `nct6775` chip the passive report's reason this kernel cannot
+/// reach the board (DEC-513), in place of "load the driver" — the probe can find
+/// the chip on a board whose table row names none.
+fn apply_board_note(
+    chip: &mut superio::SuperIoChip,
+    report: &superio::SuperIoReport,
+    kernel_known: bool,
+) {
+    if let (Some(note), Some(rec)) = (&report.kernel_board_note, &mut chip.recommendation) {
+        if rec.module == "nct6775" {
+            rec.load_hint = superio::board_note_load_hint(note, kernel_known, &rec.load_hint);
+        }
+    }
 }
 
 /// Convert a port-probe hit into a `SuperIoChip` (unbound, evidence = PortProbe)
@@ -1153,6 +1178,7 @@ mod tests {
             }],
             notes: vec!["present != control".into()],
             signed_modules_only: None,
+            kernel_board_note: None,
         };
         let dto = map_superio_report(&report, false, "disabled".to_string());
         assert!(dto.arch_supported);
@@ -1282,6 +1308,39 @@ mod tests {
         assert_eq!(declined, superio::superio_guard_load_hint("nct6775"));
         assert!(!declined.contains("modprobe"), "{declined}");
         assert!(open.contains("sudo modprobe nct6775"), "{open}");
+    }
+
+    /// DEC-513: a probe hit on an ASUS board this kernel does not list gets the
+    /// kernel advice, not "load it", and a report with no such note changes
+    /// nothing. Only `nct6775` advice is replaced.
+    #[test]
+    fn a_probed_chip_on_an_unlisted_asus_board_is_told_about_the_kernel() {
+        let probed = |vendor, devid, name: Option<&str>| superio_probe::ProbedChip {
+            base: 0x2e,
+            vendor,
+            devid,
+            chip_name: name.map(str::to_string),
+        };
+        let nuvoton = probed(superio::SuperIoVendor::Nuvoton, 0xd428, None);
+        let ite = probed(superio::SuperIoVendor::Ite, 0x8696, Some("it8696"));
+        let hint = |p: &superio_probe::ProbedChip, note: Option<&str>, known: bool| {
+            let mut chip = probed_to_superio_chip(p, false, None, None, &|_| false);
+            let report = superio::SuperIoReport {
+                arch_supported: true,
+                chips: vec![],
+                notes: vec![],
+                signed_modules_only: None,
+                kernel_board_note: note.map(str::to_string),
+            };
+            apply_board_note(&mut chip, &report, known);
+            chip.recommendation.expect("recommendation").load_hint
+        };
+        let ordinary = hint(&nuvoton, None, true);
+        assert!(ordinary.contains("modprobe"), "{ordinary}");
+        assert_eq!(hint(&nuvoton, Some("NOTE"), true), "NOTE");
+        let conditional = hint(&nuvoton, Some("NOTE"), false);
+        assert!(conditional.starts_with("NOTE") && conditional.ends_with(&ordinary));
+        assert_eq!(hint(&ite, Some("NOTE"), true), hint(&ite, None, true));
     }
 
     /// `DC-da`, the call site: the probe decides the guard from the SAME DMI tree

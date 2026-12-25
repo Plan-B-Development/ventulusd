@@ -86,6 +86,12 @@ The daemon publishes a **read-only** view of your cooling hardware for the GUI
   be monitored but not controlled, and the readiness list says so.
 - **Reboot may be required:** loading a missing Super-I/O or DKMS driver usually
   needs a reboot or a module reload, and the readiness item says so.
+- **A management controller (BMC) is noticed, never used.** On server boards and some
+  workstation boards a BMC runs the fans, and the fan chip's headers can accept writes that
+  move nothing. The daemon looks for a kernel IPMI interface or an ASPEED chip on the PCI
+  bus, notes it in the readiness list, and warns when every fan speed on a chip with
+  writable headers reads 0 RPM. It does not block control, send IPMI commands or load an
+  IPMI module.
 - **GPUs are handled separately:** GPU fan discovery and control are not part of
   this hwmon path (§ GPU fan control). A GPU's own hwmon PWM channels, such as a
   writable `pwm1` from the `nouveau`, `radeon` or a patched `xe` driver, or from any

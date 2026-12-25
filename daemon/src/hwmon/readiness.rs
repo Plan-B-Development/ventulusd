@@ -138,6 +138,11 @@ pub struct ReadinessInputs {
     pub pwm_verified: usize,
     /// Writable headers whose latest conclusive verdict is `failed` (DEC-456).
     pub pwm_failed: usize,
+    /// What points at a management controller (DEC-513).
+    pub bmc: crate::hwmon::bmc::BmcFacts,
+    /// Super-I/O chips with a writable header whose every fan reads 0 RPM
+    /// ([`crate::hwmon::bmc::assess`]). Read only with a BMC.
+    pub silent_fan_chips: Vec<String>,
 }
 
 /// Build the structured readiness list from the read-only inventory facts.
@@ -310,6 +315,9 @@ pub fn build_readiness(inp: &ReadinessInputs) -> Vec<ReadinessItem> {
         ));
     }
 
+    // ── Management controller (DEC-513) ──
+    items.extend(bmc_item(inp));
+
     // ── Quarantined (present-but-unreadable) sensors (DEC-193) ──
     if inp.unavailable_sensor_count > 0 {
         items.push(
@@ -378,6 +386,69 @@ pub fn build_readiness(inp: &ReadinessInputs) -> Vec<ReadinessItem> {
     }
 
     items
+}
+
+/// The one BMC item (DEC-513): a warning where a chip's fans all read 0 RPM, an
+/// informational note where only the BMC was seen, nothing without one.
+///
+/// It never blocks control: a BMC can sit beside headers the Super-I/O chip
+/// really does drive, and only a test on this machine tells them apart.
+fn bmc_item(inp: &ReadinessInputs) -> Option<ReadinessItem> {
+    if !inp.bmc.is_present() {
+        return None;
+    }
+    let mut evidence = Vec::new();
+    if !inp.bmc.ipmi_interfaces.is_empty() {
+        evidence.push(format!(
+            "the kernel's IPMI interface ({})",
+            inp.bmc.ipmi_interfaces.join(", ")
+        ));
+    }
+    if !inp.bmc.aspeed_pci_ids.is_empty() {
+        evidence.push(format!(
+            "an ASPEED management chip on the PCI bus ({})",
+            inp.bmc.aspeed_pci_ids.join(", ")
+        ));
+    }
+    let evidence = evidence.join(" and ");
+    if inp.silent_fan_chips.is_empty() {
+        return Some(
+            ReadinessItem::new(
+                "bmc_present",
+                ReadinessSeverity::Info,
+                "pwm",
+                "This machine has a management controller (BMC)",
+                format!(
+                    "Found by {evidence}. On many server and workstation boards the BMC runs \
+                     some or all of the fan headers, and fans plugged into a management card \
+                     are always its own. Ventulus neither sees nor controls fans through a BMC."
+                ),
+            )
+            .action(
+                "Run fan-control verification on each header before relying on a profile, and \
+                 set the BMC's own fans in the BMC's web page or the BIOS.",
+            ),
+        );
+    }
+    Some(
+        ReadinessItem::new(
+            "bmc_may_own_fans",
+            ReadinessSeverity::Warning,
+            "pwm",
+            "The fans may be run by the management controller (BMC)",
+            format!(
+                "Every fan speed on {} reads 0 RPM, although its headers accept writes, and \
+                 this machine has a BMC (found by {evidence}). The likely reason is that the \
+                 fans are wired to the BMC, so nothing Ventulus writes reaches them.",
+                inp.silent_fan_chips.join(", ")
+            ),
+        )
+        .action(
+            "Run fan-control verification on each header, and do not rely on a profile for \
+             cooling until a fan responds. If the BMC runs the fans, set them in the BMC's web \
+             page or the BIOS. If you stopped every fan on purpose, ignore this.",
+        ),
+    )
 }
 
 /// The overall rollup severity = the most severe item (`Ok` when empty).
@@ -482,6 +553,17 @@ impl HardwareAssessment {
         mut items: Vec<ReadinessItem>,
         superio: crate::hwmon::superio::SuperIoReport,
     ) -> Self {
+        // DEC-513: where this kernel cannot reach the board's chip, the generic
+        // "load the driver" would contradict the advice beside it.
+        if superio.kernel_board_note.is_some() {
+            for item in items.iter_mut().filter(|i| i.code == "no_pwm_controls") {
+                item.recommended_action =
+                    "This kernel may be too old to reach this board's fan chip. \
+                     The Hardware page's Super-I/O Architecture section names the kernel that \
+                     does."
+                        .into();
+            }
+        }
         items.extend(superio_readiness_items(&superio));
         let overall = overall_severity(&items);
         let rollup = derive_rollup(overall, &items);
@@ -550,7 +632,14 @@ pub fn superio_readiness_items(
         // `nct6775` and `w83627ehf`, so a `modprobe` of either reports success and
         // binds nothing. The report carries no board vendor, so this is keyed on
         // the modules and says which boards it applies to.
-        let guard_note = if !any_loaded
+        // DEC-513: on an ASUS board this kernel does not list, neither tail is
+        // the cause, and loading the driver is not the fix.
+        let tail = match &report.kernel_board_note {
+            Some(note) => note.as_str(),
+            None => tail,
+        };
+        let guard_note = if report.kernel_board_note.is_none()
+            && !any_loaded
             && report.chips.iter().any(|c| {
                 c.recommendation.is_some()
                     && SUPERIO_GUARD_MODULES.contains(&c.expected_module.as_str())
@@ -590,7 +679,7 @@ pub fn superio_readiness_items(
                     unbound.join(", ")
                 ),
             )
-            .action(if any_loaded {
+            .action(if any_loaded || report.kernel_board_note.is_some() {
                 // [security-reviewer finding 4] The loaded branch deliberately
                 // offers no copy-paste command, so promising one here would be
                 // the same defect this change fixes, one field over — an
@@ -913,6 +1002,7 @@ mod tests {
             }],
             notes: vec![],
             signed_modules_only: None,
+            kernel_board_note: None,
         };
         let items = superio_readiness_items(&report);
         let codes: Vec<&str> = items.iter().map(|i| i.code.as_str()).collect();
@@ -959,6 +1049,7 @@ mod tests {
                 }],
                 notes: vec![],
                 signed_modules_only: None,
+                kernel_board_note: None,
             };
         let detail = |r: SuperIoReport| {
             superio_readiness_items(&r)
@@ -1042,6 +1133,7 @@ mod tests {
             }],
             notes: vec![],
             signed_modules_only: None,
+            kernel_board_note: None,
         };
         let item = |loaded: bool| {
             superio_readiness_items(&report(loaded))
@@ -1118,6 +1210,7 @@ mod tests {
             }],
             notes: vec![],
             signed_modules_only: signed,
+            kernel_board_note: None,
         };
         let detail = |r: SuperIoReport| {
             superio_readiness_items(&r)
@@ -1144,6 +1237,7 @@ mod tests {
             chips: vec![],
             notes: vec![],
             signed_modules_only: None,
+            kernel_board_note: None,
         };
         assert!(superio_readiness_items(&report).is_empty());
     }
@@ -1180,6 +1274,7 @@ mod tests {
             }],
             notes: vec![],
             signed_modules_only: None,
+            kernel_board_note: None,
         };
         let mut items = build_readiness(&ReadinessInputs {
             cpu_sensor_count: 0,
@@ -1193,6 +1288,8 @@ mod tests {
             selected_mb_present: Some(false),
             pwm_verified: 0,
             pwm_failed: 0,
+            bmc: Default::default(),
+            silent_fan_chips: Vec::new(),
         });
         let loaded = superio_readiness_items(&report(true));
         let not_loaded = superio_readiness_items(&report(false));
@@ -1222,6 +1319,79 @@ mod tests {
                 it.code,
                 it.recommended_action
             );
+        }
+    }
+
+    // ── Management controller (DEC-513) ──
+
+    /// DEC-513: on a kernel that cannot reach the board's chip, no item of the
+    /// assessment says to load the driver; on any other machine the generic
+    /// action is untouched.
+    #[test]
+    fn no_item_says_load_the_driver_where_the_kernel_is_the_cause() {
+        let action = |note: Option<&str>| {
+            let items = build_readiness(&ReadinessInputs::default());
+            let superio = crate::hwmon::superio::SuperIoReport {
+                arch_supported: true,
+                chips: vec![],
+                notes: vec![],
+                signed_modules_only: None,
+                kernel_board_note: note.map(str::to_string),
+            };
+            let a = HardwareAssessment::from_parts(items, superio);
+            get(&a.items, "no_pwm_controls").recommended_action.clone()
+        };
+        assert!(action(None).contains("Load the Super-I/O driver"));
+        let noted = action(Some("NOTE"));
+        assert!(!noted.contains("Load"), "{noted}");
+        assert!(noted.contains("names the kernel"), "{noted}");
+    }
+
+    /// Exactly one BMC item: none without a BMC (even with silent fans), a note
+    /// with one, and a warning instead of the note once a chip's fans all read
+    /// zero. It never blocks control.
+    #[test]
+    fn a_bmc_is_a_note_and_silent_fans_beside_it_a_warning() {
+        let bmc_items = |bmc: bool, silent: &[&str]| {
+            let items = build_readiness(&ReadinessInputs {
+                cpu_sensor_count: 1,
+                default_cpu_confident: Some(true),
+                pwm_total: 6,
+                pwm_writable: 6,
+                pwm_verified: 6,
+                bmc: crate::hwmon::bmc::BmcFacts {
+                    ipmi_interfaces: vec![],
+                    aspeed_pci_ids: if bmc {
+                        vec!["1a03:2000".into()]
+                    } else {
+                        vec![]
+                    },
+                },
+                silent_fan_chips: silent.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            });
+            items
+                .into_iter()
+                .filter(|i| i.code.starts_with("bmc_"))
+                .collect::<Vec<_>>()
+        };
+        assert!(bmc_items(false, &[]).is_empty());
+        assert!(bmc_items(false, &["nct6798"]).is_empty());
+
+        let note = bmc_items(true, &[]);
+        assert_eq!(note.len(), 1);
+        assert_eq!(note[0].code, "bmc_present");
+        assert_eq!(note[0].severity, ReadinessSeverity::Info);
+        assert!(note[0].detail.contains("1a03:2000"), "{}", note[0].detail);
+
+        let warned = bmc_items(true, &["nct6798"]);
+        assert_eq!(warned.len(), 1);
+        assert_eq!(warned[0].code, "bmc_may_own_fans");
+        assert_eq!(warned[0].severity, ReadinessSeverity::Warning);
+        assert!(warned[0].detail.contains("nct6798"), "{}", warned[0].detail);
+        for it in note.iter().chain(&warned) {
+            assert!(!it.blocks_control, "{}", it.code);
+            assert!(!it.recommended_action.is_empty(), "{}", it.code);
         }
     }
 

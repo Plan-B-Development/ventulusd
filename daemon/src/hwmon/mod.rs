@@ -6,6 +6,8 @@
 //! - Lease-protected PWM writes with safety floors
 
 pub mod aio;
+pub mod asus_access;
+pub mod bmc;
 pub mod board_catalogue;
 mod board_catalogue_data;
 pub mod bound_driver;

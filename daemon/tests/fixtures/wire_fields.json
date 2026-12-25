@@ -571,6 +571,22 @@
       "note": "DEC-500 Phase 2. Whether the kernel refuses unsigned modules (`signed_modules_only`, the verdict readiness wording keys on) and the three facts it is decided from; each omitted where it could not be read, the object omitted when none could. Pinned from the first release that publishes it."
     },
     {
+      "daemon": "BmcInfo",
+      "gui": "BmcInfo",
+      "endpoints": [
+        "GET /diagnostics/hardware .bmc"
+      ],
+      "fields": [
+        "ipmi_interfaces",
+        "aspeed_pci_ids"
+      ],
+      "must_be_read": [
+        "ipmi_interfaces",
+        "aspeed_pci_ids"
+      ],
+      "note": "DEC-513. What points at a management controller: kernel IPMI interfaces and ASPEED PCI functions. Presence only, never which fans it runs; the object is omitted when neither was found. The readiness items bmc_present / bmc_may_own_fans carry the advice."
+    },
+    {
       "daemon": "HwmonChipInfo",
       "gui": "HwmonChipInfo",
       "endpoints": [
@@ -1234,7 +1250,8 @@
         "amdgpu_module_loaded",
         "voltages",
         "board_layout",
-        "kernel_security"
+        "kernel_security",
+        "bmc"
       ],
       "must_be_read": [
         "hwmon",
@@ -1254,7 +1271,8 @@
         "amdgpu_module_loaded",
         "voltages",
         "board_layout",
-        "kernel_security"
+        "kernel_security",
+        "bmc"
       ],
       "inert": {
         "acpi_conflicts": "SBR-07 (DEC-501): always [] from daemons after 5.3.0, and an older daemon's entries came from a /proc/ioports match that could not see an ACPI OpRegion, so the GUI deliberately reads none; parsed only so the payload still loads.",

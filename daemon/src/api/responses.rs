@@ -2068,6 +2068,11 @@ pub struct HardwareDiagnosticsResponse {
     /// daemons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kernel_security: Option<KernelSecurityInfo>,
+    /// What points at a management controller (DEC-513, daemon > 5.7.0): omitted
+    /// when nothing does. Display and support only — the readiness items carry
+    /// the advice, and no control path reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bmc: Option<BmcInfo>,
 }
 
 /// The kernel's module-signing state (DEC-500,
@@ -2103,6 +2108,30 @@ impl KernelSecurityInfo {
             lockdown: ks.lockdown.map(|l| l.as_str()),
             module_sig_enforce: ks.module_sig_enforce,
             signed_modules_only: ks.signed_modules_only(),
+        })
+    }
+}
+
+/// What points at a management controller (BMC) in this machine (DEC-513).
+///
+/// Presence only: it does not say which fans, if any, the BMC runs, and the
+/// daemon never talks to it.
+#[derive(Debug, Clone, Serialize)]
+pub struct BmcInfo {
+    /// Kernel IPMI interfaces (`/sys/class/ipmi`), e.g. `["ipmi0"]`. Empty where
+    /// the IPMI modules are not loaded, which does not mean there is no BMC.
+    pub ipmi_interfaces: Vec<String>,
+    /// `vendor:device` of each distinct ASPEED PCI function, e.g.
+    /// `["1a03:1150", "1a03:2000"]`.
+    pub aspeed_pci_ids: Vec<String>,
+}
+
+impl BmcInfo {
+    /// The wire form, or `None` when nothing points at a BMC.
+    pub fn from_facts(facts: crate::hwmon::bmc::BmcFacts) -> Option<Self> {
+        facts.is_present().then_some(Self {
+            ipmi_interfaces: facts.ipmi_interfaces,
+            aspeed_pci_ids: facts.aspeed_pci_ids,
         })
     }
 }
@@ -3778,6 +3807,10 @@ mod tests {
                 module_sig_enforce: Some(false),
                 signed_modules_only: Some(false),
             }),
+            bmc: Some(BmcInfo {
+                ipmi_interfaces: vec!["ipmi0".into()],
+                aspeed_pci_ids: vec!["1a03:2000".into()],
+            }),
         };
         expect(
             &serde_json::to_value(&hardware).unwrap(),
@@ -3795,6 +3828,10 @@ mod tests {
         expect(
             &serde_json::to_value(hardware.kernel_security.as_ref().unwrap()).unwrap(),
             "KernelSecurityInfo",
+        );
+        expect(
+            &serde_json::to_value(hardware.bmc.as_ref().unwrap()).unwrap(),
+            "BmcInfo",
         );
 
         // DEC-404 Stage 4 (`PTR-u`): the DEC-407 stall probe, enrolled when the
@@ -4269,6 +4306,7 @@ mod tests {
                 voltages,
                 board_layout: None,
                 kernel_security: None,
+                bmc: BmcInfo::from_facts(Default::default()),
             })
             .unwrap()
         }
@@ -4277,6 +4315,8 @@ mod tests {
         // the one it always saw. Nothing read about module signing: absent too.
         assert!(response(Vec::new()).get("board_layout").is_none());
         assert!(response(Vec::new()).get("kernel_security").is_none());
+        // DEC-513: nothing points at a BMC, so the object is absent.
+        assert!(response(Vec::new()).get("bmc").is_none());
         assert!(
             response(Vec::new()).get("voltages").is_none(),
             "an empty rail list must be omitted, not published as [] — an older \

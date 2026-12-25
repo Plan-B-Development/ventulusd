@@ -475,6 +475,8 @@ fn build_hardware_diagnostics(state: &AppState) -> (StatusCode, Json<serde_json:
             voltages,
             board_layout,
             kernel_security,
+            // DEC-513: presence evidence only, from sysfs.
+            bmc: crate::api::responses::BmcInfo::from_facts(crate::hwmon::bmc::BmcFacts::read()),
         },
     )
 }

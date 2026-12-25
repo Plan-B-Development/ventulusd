@@ -26,6 +26,7 @@
 //! real sysfs. [`SysfsSuperIoEvidence`] is the production adapter that gathers
 //! the real evidence from `chip_db`.
 
+use crate::hwmon::asus_access;
 use crate::hwmon::chip_db;
 use crate::hwmon::classify::Confidence;
 use std::collections::BTreeMap;
@@ -65,7 +66,7 @@ impl std::fmt::Display for SuperIoVendor {
 /// Where a chip's presence was observed. A chip may carry more than one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Evidence {
-    /// Listed for this board in the DMI dual-chip table (DEC-101).
+    /// Listed for this board in a DMI board table (DEC-101, DEC-513).
     DmiBoardTable,
     /// The kernel logged it during its Super-I/O scan (`/dev/kmsg`).
     KernelLog,
@@ -147,6 +148,11 @@ pub struct SuperIoReport {
     /// [`crate::hwmon::kernel_security::KernelSecurity::signed_modules_only`]);
     /// `None` when that could not be read, and off x86.
     pub signed_modules_only: Option<bool>,
+    /// Why the running kernel's `nct6775` cannot reach this ASUS board's chip
+    /// (DEC-513, [`crate::hwmon::asus_access`]); `None` where the kernel lists
+    /// the board, a chip of that driver is bound, or the board is not one the
+    /// table covers.
+    pub kernel_board_note: Option<String>,
 }
 
 /// One hwmon chip currently bound, as seen by the daemon's live cache. Passed
@@ -353,15 +359,11 @@ pub fn detect_superio(ev: &dyn SuperIoEvidence) -> SuperIoReport {
             chips: Vec::new(),
             notes: vec!["Super-I/O detection is only supported on x86 / x86_64.".to_string()],
             signed_modules_only: None,
+            kernel_board_note: None,
         };
     }
 
     let loaded = ev.loaded_modules();
-    let kernel = KernelContext {
-        version: ev.kernel_version(),
-        signed_modules_only: ev.signed_modules_only(),
-    };
-
     // Union evidence into a name-keyed map (BTreeMap ⇒ deterministic ordering).
     let mut acc: BTreeMap<String, EvidenceAcc> = BTreeMap::new();
     let bound_chips = ev.bound_chips();
@@ -389,9 +391,30 @@ pub fn detect_superio(ev: &dyn SuperIoEvidence) -> SuperIoReport {
     for c in chip_db::expected_chips_for_board(&board_vendor, &board_name, &bound_names) {
         acc.entry(normalize(&c)).or_default().dmi = true;
     }
+    // DEC-513: an ASUS board `nct6775` reaches only through the firmware. Not
+    // consulted once any chip of that driver is bound: the board is reached, and
+    // the listed chip beside a differently named bound one would be a phantom.
+    let kernel_version = ev.kernel_version();
+    let mut kernel_board_note = None;
+    if let Some(asus) = asus_access::access_board(&board_vendor, &board_name) {
+        let reached = acc
+            .iter()
+            .any(|(chip, a)| a.bound && chip_db::expected_driver(chip) == "nct6775");
+        if !reached {
+            if let Some(chip) = asus.chip {
+                acc.entry(normalize(chip)).or_default().dmi = true;
+            }
+            kernel_board_note = asus.kernel_note(kernel_version);
+        }
+    }
     // `DC-da`: the board is known here, so the per-chip advice can be exact
     // where the aggregate readiness item (which carries no vendor) cannot.
     let guard_declines = chip_db::superio_guard_declines(&board_vendor, &board_name);
+    let kernel = KernelContext {
+        version: kernel_version,
+        signed_modules_only: ev.signed_modules_only(),
+        board_note: kernel_board_note.as_deref(),
+    };
 
     let mut chips = Vec::with_capacity(acc.len());
     for (chip_name, ev_acc) in acc {
@@ -415,11 +438,22 @@ pub fn detect_superio(ev: &dyn SuperIoEvidence) -> SuperIoReport {
         );
     }
 
+    // Where a chip card's hint carries the note, the report does not repeat it.
+    if let Some(note) = &kernel_board_note {
+        if !chips
+            .iter()
+            .any(|c| c.expected_module == "nct6775" && c.recommendation.is_some())
+        {
+            notes.push(note.clone());
+        }
+    }
+
     SuperIoReport {
         arch_supported: true,
         chips,
         notes,
         signed_modules_only: kernel.signed_modules_only,
+        kernel_board_note,
     }
 }
 
@@ -439,7 +473,7 @@ fn build_chip(
     // `DC-da`: whether the package's Super-I/O guard declines its modules on
     // this board ([`chip_db::superio_guard_declines`]).
     guard_declines: bool,
-    kernel: KernelContext,
+    kernel: KernelContext<'_>,
 ) -> SuperIoChip {
     let expected_module = chip_db::expected_driver(chip_name).to_string();
     let vendor = vendor_for_module(&expected_module);
@@ -619,9 +653,11 @@ impl DriverState {
 /// What the running kernel decides about a recommendation (DEC-500), read once
 /// per report from the evidence.
 #[derive(Debug, Clone, Copy, Default)]
-struct KernelContext {
+struct KernelContext<'a> {
     version: Option<chip_db::KernelVersion>,
     signed_modules_only: Option<bool>,
+    /// [`SuperIoReport::kernel_board_note`], which concerns `nct6775` only.
+    board_note: Option<&'a str>,
 }
 
 /// The upstream project an out-of-tree module is built from (DEC-499).
@@ -784,7 +820,7 @@ fn build_recommendation(
     driver: DriverState,
     loaded: &[String],
     guard_declines: bool,
-    kernel: KernelContext,
+    kernel: KernelContext<'_>,
     caveats: &mut Vec<String>,
 ) -> Option<SuperIoRecommendation> {
     let Some(entry) = allowlist_entry(module) else {
@@ -840,6 +876,13 @@ fn build_recommendation(
              load `{module}`. Do not pass force_id to bind an unrecognized chip ID — it misroutes \
              every register access."
         )
+    };
+    // DEC-513: loaded or not, on such a board the kernel is what has to change.
+    let load_hint = match kernel.board_note {
+        Some(note) if module == "nct6775" => {
+            board_note_load_hint(note, kernel.version.is_some(), &load_hint)
+        }
+        _ => load_hint,
     };
 
     let reason = if driver.loaded() {
@@ -905,6 +948,18 @@ fn build_recommendation(
         reason,
         risk_notes,
     })
+}
+
+/// The load hint for an ASUS board the running kernel's `nct6775` does not list
+/// (DEC-513), shared by the passive detector and the port probe. It replaces
+/// `ordinary`, which would send the user round a loop — except where the kernel
+/// version was not read, when the note is conditional and `ordinary` follows it.
+pub(crate) fn board_note_load_hint(note: &str, kernel_known: bool, ordinary: &str) -> String {
+    if kernel_known {
+        note.to_string()
+    } else {
+        format!("{note} Otherwise: {ordinary}")
+    }
 }
 
 /// The load hint for a module the package's Super-I/O guard declines on this
@@ -1124,6 +1179,107 @@ mod tests {
                 assert!(c.recommendation.is_none(), "{c:?}");
             }
         }
+    }
+
+    // ── ASUS firmware-access boards (DEC-513) ──
+
+    fn asus(name: &str, kernel: chip_db::KernelVersion) -> FakeEvidence {
+        FakeEvidence {
+            board: ("ASUSTeK COMPUTER INC.".into(), name.into()),
+            kernel: Some(kernel),
+            ..Default::default()
+        }
+    }
+
+    /// On a kernel that does not list the W680-ACE the driver finds the chip and
+    /// registers nothing, so it can be loaded or not: both get the kernel advice
+    /// and neither a load command. From 6.4 the ordinary advice returns.
+    #[test]
+    fn a_w680_ace_is_told_to_update_only_on_a_kernel_that_does_not_list_it() {
+        for board in ["Pro WS W680-ACE", "Pro WS W680-ACE IPMI"] {
+            for loaded in [vec![], vec!["nct6775".to_string()]] {
+                let hint = |kernel| {
+                    let r = detect_superio(&FakeEvidence {
+                        loaded: loaded.clone(),
+                        ..asus(board, kernel)
+                    });
+                    let chip = find(&r, "nct6798");
+                    assert_eq!(chip.evidence, vec![Evidence::DmiBoardTable]);
+                    assert!(!chip.hwmon_present);
+                    // The card carries it, so the report's notes do not repeat it.
+                    assert!(!r.notes.iter().any(|n| n.contains("listed from Linux")));
+                    chip.recommendation.as_ref().unwrap().load_hint.clone()
+                };
+                let (old, new) = (hint((6, 3)), hint((6, 4)));
+                assert!(old.contains("listed from Linux 6.4"), "{old}");
+                assert!(!old.contains("modprobe"), "{old}");
+                assert!(!new.contains("listed from Linux"), "{new}");
+                assert_eq!(new.contains("sudo modprobe nct6775"), loaded.is_empty());
+            }
+        }
+    }
+
+    /// With the kernel version unread the advice is conditional and the ordinary
+    /// hint still follows it.
+    #[test]
+    fn an_unread_kernel_keeps_the_ordinary_advice_behind_the_condition() {
+        let r = detect_superio(&FakeEvidence {
+            kernel: None,
+            ..asus("Pro WS W680-ACE", (0, 0))
+        });
+        let hint = &find(&r, "nct6798")
+            .recommendation
+            .as_ref()
+            .unwrap()
+            .load_hint;
+        assert!(hint.contains("if this kernel is older"), "{hint}");
+        assert!(hint.contains("sudo modprobe nct6775"), "{hint}");
+    }
+
+    /// A board whose chip no source names gets no invented card, only the note.
+    #[test]
+    fn a_board_with_no_known_chip_gets_a_note_and_no_card() {
+        let noted = |kernel| {
+            let r = detect_superio(&asus("Pro WS 665-ACE", kernel));
+            assert!(r.chips.is_empty(), "{:?}", r.chips);
+            r.notes.iter().any(|n| n.contains("listed from Linux 6.13"))
+        };
+        assert!(noted((6, 12)));
+        assert!(!noted((6, 13)));
+    }
+
+    /// Once a chip of that driver is bound the board is reached: no phantom card
+    /// beside it, whatever name it bound under, and no kernel advice — on a
+    /// distribution kernel that backported the entry too.
+    #[test]
+    fn a_bound_nct6775_chip_silences_the_board_table() {
+        for chip in ["nct6798", "nct6799"] {
+            let r = detect_superio(&FakeEvidence {
+                bound: vec![bound(chip, "nct6775.656")],
+                loaded: vec!["nct6775".into()],
+                ..asus("Pro WS W680-ACE", (6, 3))
+            });
+            let names: Vec<&str> = r.chips.iter().map(|c| c.chip_name.as_str()).collect();
+            assert_eq!(names, [chip]);
+            assert!(r.chips[0].recommendation.is_none());
+            assert_eq!(r.kernel_board_note, None);
+        }
+    }
+
+    /// The aggregate readiness item gives the same cause, and does not say that
+    /// loading the driver is what is missing.
+    #[test]
+    fn the_readiness_item_names_the_kernel_not_the_load() {
+        let detail = |kernel| {
+            let r = detect_superio(&asus("Pro WS W680-ACE", kernel));
+            let items = crate::hwmon::readiness::superio_readiness_items(&r);
+            assert_eq!(items.len(), 1);
+            items[0].detail.clone()
+        };
+        let load = "Loading the driver is what makes";
+        assert!(detail((6, 3)).contains("listed from Linux 6.4"));
+        assert!(!detail((6, 3)).contains(load));
+        assert!(detail((6, 4)).contains(load));
     }
 
     #[test]

@@ -152,6 +152,7 @@ mod tests {
             chips: Vec::new(),
             notes: Vec::new(),
             signed_modules_only: None,
+            kernel_board_note: None,
         }
     }
 
