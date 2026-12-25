@@ -450,6 +450,7 @@ mod tests {
             ("nct6793", "Agent0 Dimm0 "),
             ("nct6798", "Agent1 Dimm1"),
             ("dell_smm", "SODIMM"),
+            ("lenovo_ec", "CPU_DIMM_BANK1"),
         ];
         for (chip, label) in cases {
             let c = cls(chip, label);
@@ -475,6 +476,7 @@ mod tests {
             ("nct6779", "PCH_DIM0_TEMP"),
             ("nct6793", "Agent0 Dimm0 "),
             ("dell_smm", "SODIMM"),
+            ("lenovo_ec", "CPU_DIMM_BANK1"),
         ];
         for (chip, label) in cases {
             assert_eq!(

@@ -5,6 +5,15 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A Lenovo ThinkStation P8's memory temperatures no longer count as CPU temperatures.**
+  The kernel's `lenovo-ec-sensors` driver names two of its memory sensors `CPU_DIMM_BANK1`
+  and `CPU_DIMM_BANK2`, and the daemon took "CPU" in the name at its word. Both joined the
+  hottest-CPU reading behind the thermal emergency, and could stand in for a CPU sensor that
+  had stopped reporting. A label that names a DIMM is now a memory temperature on every chip
+  the daemon has no specific rule for. `CPU1` and `CPU2` are unchanged.
+
 ## [5.7.0] — 2026-11-30
 
 Pairs with `ventulus` >= v2.23.0; ventulus 6.2.0 is the matching GUI release, and warns on the

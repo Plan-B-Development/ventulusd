@@ -300,8 +300,16 @@ pub(crate) fn classify_chip(chip_name: &str, label: &str, board_vendor: &str) ->
         // Gigabyte WMI sensors: labels are generic, default to MbTemp
         "gigabyte_wmi" => SensorKind::MbTemp,
         _ => {
-            // Fallback: try to guess from the label
-            if lower.contains("cpu") || lower.contains("tctl") || lower.contains("tccd") {
+            // Fallback: try to guess from the label.
+            //
+            // [SAFETY] Memory first, as in the Nuvoton arm above. The kernel's
+            // `lenovo-ec-sensors` driver (chip `lenovo_ec`) labels a ThinkStation
+            // P8's memory banks `CPU_DIMM_BANK1`/`2`, which "cpu" below took for
+            // the CPU: they joined the ladder's hottest-CPU reduce and could
+            // stand in for a missing CPU reading.
+            if lower.contains("dimm") {
+                SensorKind::MbTemp
+            } else if lower.contains("cpu") || lower.contains("tctl") || lower.contains("tccd") {
                 SensorKind::CpuTemp
             } else if lower.contains("gpu") || lower.contains("edge") || lower.contains("junction")
             {
@@ -1352,6 +1360,8 @@ mod tests {
             ("gigabyte_wmi", "anything", SensorKind::MbTemp),
             // ── Fallback heuristic: each label keyword ──
             ("unknown_chip", "CPU package", SensorKind::CpuTemp),
+            ("lenovo_ec", "CPU1", SensorKind::CpuTemp),
+            ("lenovo_ec", "CPU_DIMM_BANK1", SensorKind::MbTemp), // memory wins
             ("unknown_chip", "Tctl", SensorKind::CpuTemp),
             ("unknown_chip", "Tccd1", SensorKind::CpuTemp),
             ("unknown_chip", "GPU edge", SensorKind::GpuTemp),
@@ -1396,6 +1406,73 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// [SAFETY] Every temperature label the kernel's `lenovo-ec-sensors` driver
+    /// publishes (ThinkStation PX, P8, and P7/P5), discovered from sysfs as the
+    /// daemon does: only the `CPUn` channels are CPU temperatures. The P8's
+    /// `CPU_DIMM_BANKn` are memory and used to be promoted by "cpu".
+    #[test]
+    fn lenovo_ec_memory_banks_are_not_cpu_temperatures() {
+        let boards: &[(&str, &[&str], &[&str])] = &[
+            (
+                "PX",
+                &[
+                    "CPU1", "CPU2", "R_DIMM1", "L_DIMM1", "R_DIMM2", "L_DIMM2", "PCH", "M2_R",
+                    "M2_Z1R", "M2_Z2R", "PCI_Z1", "PCI_Z2", "PCI_Z3", "PCI_Z4", "AMB", "PSU1",
+                    "PSU2",
+                ],
+                &["CPU1", "CPU2"],
+            ),
+            (
+                "P8",
+                &[
+                    "CPU1",
+                    "CPU_DIMM_BANK1",
+                    "CPU_DIMM_BANK2",
+                    "M2_Z2R",
+                    "M2_Z3R",
+                    "DIMM_RIGHT",
+                    "DIMM_LEFT",
+                    "PCI_Z1",
+                    "PCI_Z2",
+                    "PCI_Z3",
+                    "AMB",
+                    "REAR_VR",
+                    "PSU",
+                ],
+                &["CPU1"],
+            ),
+            (
+                "P7/P5",
+                &[
+                    "CPU1", "R_DIMM", "L_DIMM", "PCH", "M2_R", "M2_Z1R", "M2_Z2R", "PCI_Z1",
+                    "PCI_Z2", "PCI_Z3", "PCI_Z4", "AMB", "PSU",
+                ],
+                &["CPU1"],
+            ),
+        ];
+        for (board, labels, expected_cpu) in boards {
+            let tmp = tempfile::tempdir().unwrap();
+            let indexed: Vec<(String, Option<&str>)> = labels
+                .iter()
+                .enumerate()
+                .map(|(i, l)| ((i + 1).to_string(), Some(*l)))
+                .collect();
+            let temps: Vec<(&str, Option<&str>)> =
+                indexed.iter().map(|(i, l)| (i.as_str(), *l)).collect();
+            create_fixture_with_chip_name(tmp.path(), "hwmon0", "lenovo_ec", &temps);
+
+            let sensors = discover_sensors_with_vendor(tmp.path(), "LENOVO").unwrap();
+            assert_eq!(sensors.len(), labels.len(), "{board}: every label found");
+            let mut cpu: Vec<&str> = sensors
+                .iter()
+                .filter(|s| s.kind == SensorKind::CpuTemp)
+                .map(|s| s.label.as_str())
+                .collect();
+            cpu.sort_unstable();
+            assert_eq!(&cpu, expected_cpu, "{board}: CPU temperature sources");
         }
     }
 
