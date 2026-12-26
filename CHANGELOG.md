@@ -5,6 +5,11 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+## [5.9.0] — 2026-12-26
+
+Pairs with `ventulus` >= v2.23.0; ventulus 6.4.0 is the matching GUI release, and shows the
+monitor-only fan speeds and the computer's maker and model.
+
 ### Added
 
 - **Live speeds of monitor-only fans.** `GET /poll` carries `monitor_fans[]`: the speed of every
