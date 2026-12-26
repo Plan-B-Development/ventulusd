@@ -3112,6 +3112,17 @@ async fn async_main(cli: CliOptions) {
         .await;
     });
 
+    // ── Spawn the monitor-only fan loop (DEC-514) ──────────────────
+    // Not supervised and not joined at shutdown: it writes nothing, no control
+    // or safety rule reads what it publishes, and it ends on the shutdown watch.
+    {
+        let (cache, shutdown) = (cache.clone(), poll_shutdown_rx.clone());
+        tokio::spawn(async move {
+            ventulusd::polling::monitor_fan_poll_loop(cache, hwmon_root, hwmon_interval, shutdown)
+                .await;
+        });
+    }
+
     // ── DEC-206: seed the readiness rollup for the Dashboard health chip ──
     // Recompute the compact rollup once the poll loop's first tick has filled the
     // sensor cache, so the chip reflects real hardware (not a false "no CPU

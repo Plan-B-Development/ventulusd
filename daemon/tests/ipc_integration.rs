@@ -1384,12 +1384,15 @@ async fn poll_endpoint_returns_batched_shape() {
     // defaults. This test locks in the top-level keys the GUI consumes in
     // DaemonClient.poll() (see ventulus/src/ventulus/api/client.py).
     let state = test_app_state();
+    let cache = state.cache.clone();
     let (path, shutdown, _dir) = start_test_server(state).await;
 
     let (status, json) = uds_get(&path, "/poll").await;
 
     assert_eq!(status, 200);
     assert_eq!(json["api_version"], 1);
+    // DEC-514: present, and empty, on a machine with no monitor-only fan.
+    assert_eq!(json["monitor_fans"], serde_json::json!([]));
 
     // Status block — same shape as /status.
     let status_obj = json["status"]
@@ -1417,6 +1420,27 @@ async fn poll_endpoint_returns_batched_shape() {
     assert_eq!(fans.len(), 2);
     assert_eq!(fans[0]["id"], "openfan:ch00");
     assert!(fans[0]["age_ms"].is_number());
+
+    // DEC-514: a monitor-only fan is on `/poll` `monitor_fans` alone, and one
+    // whose read failed has no `rpm` rather than a zero.
+    let monitor = |label: &str, rpm| ventulusd::health::state::MonitorFanState {
+        id: format!("hwmon:hp_wmi_sensors:wmi:{label}"),
+        chip_name: "hp_wmi_sensors".into(),
+        label: label.into(),
+        rpm,
+        updated_at: std::time::Instant::now(),
+    };
+    cache.update_monitor_fans(vec![monitor("fan1", Some(0)), monitor("fan2", None)]);
+    let (_, json) = uds_get(&path, "/poll").await;
+    assert_eq!(json["monitor_fans"][0]["rpm"], 0);
+    assert_eq!(json["monitor_fans"][0]["label"], "fan1");
+    assert!(json["monitor_fans"][1].get("rpm").is_none());
+    assert!(json["monitor_fans"][1]["age_ms"].is_number());
+    assert_eq!(json["fans"].as_array().unwrap().len(), 2);
+    let (_, fans_only) = uds_get(&path, "/fans").await;
+    assert_eq!(fans_only["fans"].as_array().unwrap().len(), 2);
+    let (_, caps) = uds_get(&path, "/capabilities").await;
+    assert_eq!(caps["control"]["monitor_fans"], true);
 
     let _ = shutdown.send(());
     let _ = std::fs::remove_file(&path);

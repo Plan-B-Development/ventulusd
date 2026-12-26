@@ -9,8 +9,9 @@ use axum::response::Json;
 
 use super::{
     build_control_output_entries, build_cooling_safety_entries, build_fan_entries,
-    build_openfan_status_entries, build_sensor_entries, build_skipped_entries,
-    build_status_response, build_unavailable_entries, error_response, json_ok, AppState,
+    build_monitor_fan_entries, build_openfan_status_entries, build_sensor_entries,
+    build_skipped_entries, build_status_response, build_unavailable_entries, error_response,
+    json_ok, AppState,
 };
 use crate::api::responses::*;
 use crate::health::staleness::{compute_health, OpenFanPresence};
@@ -116,6 +117,7 @@ pub async fn poll_handler(State(state): State<Arc<AppState>>) -> Json<PollRespon
         outputs,
         sensors,
         fans,
+        monitor_fans,
         verify_active,
         cooling,
         of,
@@ -128,6 +130,7 @@ pub async fn poll_handler(State(state): State<Arc<AppState>>) -> Json<PollRespon
             build_control_output_entries(snap),
             build_sensor_entries(snap, now),
             build_fan_entries(snap, now),
+            build_monitor_fan_entries(snap, now),
             // `WIRE-n` — see the note in `status_handler`.
             snap.verify_active_at(now),
             // DEC-443 — see the note in `status_handler`.
@@ -152,6 +155,7 @@ pub async fn poll_handler(State(state): State<Arc<AppState>>) -> Json<PollRespon
         ),
         sensors,
         fans,
+        monitor_fans,
     })
 }
 
@@ -499,6 +503,8 @@ pub async fn capabilities_handler(
             openfan_firmware_silent_update: true,
             // DEC-489: a curve's own deadband width.
             curve_hysteresis: true,
+            // DEC-514: `/poll` `monitor_fans[]`.
+            monitor_fans: true,
         },
     })
 }

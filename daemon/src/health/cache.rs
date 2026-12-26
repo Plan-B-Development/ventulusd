@@ -206,6 +206,10 @@ pub struct StateCache {
     /// The validation recorder compares this against its own last-seen value to
     /// emit a `resume` event marker, and never mutates it.
     resume_generation: AtomicU64,
+    /// `POST /hwmon/rescan` asked the monitor-only fan loop to look for its fans
+    /// again (DEC-514). Its own flag because the sensor loop consumes the one
+    /// the handler already sets.
+    monitor_fan_rescan: AtomicBool,
     /// systemd's notification channel, attached once by `main` (DEC-387).
     ///
     /// Held here because the engine's completion guard already reaches the
@@ -284,6 +288,7 @@ impl StateCache {
             gpu_handback: Arc::default(),
             openfan_write_generation: AtomicU64::new(0),
             resume_generation: AtomicU64::new(0),
+            monitor_fan_rescan: AtomicBool::new(false),
             notifier: std::sync::OnceLock::new(),
             exit_floor_pct: std::sync::atomic::AtomicU8::new(
                 crate::constants::DEFAULT_EXIT_FLOOR_PCT,
@@ -694,6 +699,49 @@ impl StateCache {
         }
         state.snapshot_at = now;
         // hwmon fan timestamps roll into the hwmon subsystem timestamp
+    }
+
+    /// Replace the monitor-only fan speeds with one pass's readings (DEC-514).
+    pub fn update_monitor_fans(&self, fans: Vec<MonitorFanState>) {
+        // Most machines have none: do not take the write lock to say so.
+        if fans.is_empty() && self.inner.read().monitor_fans.is_empty() {
+            return;
+        }
+        self.inner.write().monitor_fans = fans;
+    }
+
+    /// Publish the fans a discovery found, before any is read (DEC-514), so one
+    /// that hangs is listed with a growing age rather than missing. A fan
+    /// already listed keeps its last reading and that reading's age.
+    pub fn list_monitor_fans(&self, found: &[crate::hwmon::inventory::FanInputDescriptor]) {
+        let known = self.inner.read().monitor_fans.clone();
+        let listed = found
+            .iter()
+            .map(|f| {
+                known
+                    .iter()
+                    .find(|k| k.id == f.id)
+                    .cloned()
+                    .unwrap_or_else(|| MonitorFanState {
+                        id: f.id.clone(),
+                        chip_name: f.chip_name.clone(),
+                        label: f.label.clone(),
+                        rpm: None,
+                        updated_at: Instant::now(),
+                    })
+            })
+            .collect();
+        self.update_monitor_fans(listed);
+    }
+
+    /// Ask the monitor-only fan loop to look for its fans again (DEC-514).
+    pub fn request_monitor_fan_rescan(&self) {
+        self.monitor_fan_rescan.store(true, Ordering::SeqCst);
+    }
+
+    /// Consume a pending [`Self::request_monitor_fan_rescan`].
+    pub fn take_monitor_fan_rescan(&self) -> bool {
+        self.monitor_fan_rescan.swap(false, Ordering::SeqCst)
     }
 
     /// Update all sensor readings as a batch, computing rate and min/max.

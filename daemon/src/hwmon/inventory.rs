@@ -87,6 +87,30 @@ pub fn discover_monitor_only_fans(
     Ok(descriptors)
 }
 
+/// Whether the daemon reads this fan's speed every second (DEC-514).
+///
+/// Two kinds are listed in the inventory but not polled:
+/// - `asus_wmi_sensors`: the kernel documents firmware where frequent polling
+///   stops fans or sticks them at full speed, so a display value is not worth
+///   adding reads there;
+/// - a value that is not a speed. `aquacomputer_d5next` publishes coolant flow,
+///   pressure, volume, conductivity and water quality through `fanN_input`, and
+///   `asus_ec_sensors` a flow meter.
+pub fn is_polled(fan: &FanInputDescriptor) -> bool {
+    fan.chip_name != "asus_wmi_sensors" && labels_a_speed(&fan.label)
+}
+
+/// False for a label with a bracketed unit other than RPM ("Pressure [ubar]")
+/// or with `flow` as a whole word ("Water_Flow"). "Airflow" is still a fan.
+fn labels_a_speed(label: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    let other_unit = label.contains('[') && !label.contains("[rpm]");
+    let flow = label
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word == "flow");
+    !other_unit && !flow
+}
+
 /// Discover monitor-only fans for a single hwmon device directory.
 fn discover_device_monitor_only_fans(
     hwmon_dir: &Path,
@@ -407,6 +431,31 @@ mod tests {
         assert_eq!(fans.len(), 1);
         assert!(!fans[0].id.contains("hwmon7"));
         assert!(fans[0].id.starts_with("hwmon:nct6798:"));
+    }
+
+    #[test]
+    fn values_that_are_not_speeds_and_asus_wmi_fans_are_not_polled() {
+        let fan = |chip: &str, label: &str| FanInputDescriptor {
+            id: String::new(),
+            chip_name: chip.into(),
+            fan_index: 1,
+            label: label.into(),
+            input_path: PathBuf::new(),
+        };
+        for (chip, label, polled) in [
+            ("hp_wmi_sensors", "CPU Fan", true),
+            ("lenovo_ec", "Airflow Fan 1", true),
+            ("d5next", "Pump speed", true),
+            ("d5next", "Flow speed [dL/h]", false),
+            ("highflownext", "Water quality [%]", false),
+            ("highflownext", "Conductivity [nS/cm]", false),
+            ("leakshield", "Pressure [ubar]", false),
+            ("leakshield", "Reservoir Volume [ml]", false),
+            ("asusec", "Water_Flow", false),
+            ("asus_wmi_sensors", "CPU Fan", false),
+        ] {
+            assert_eq!(is_polled(&fan(chip, label)), polled, "{chip} {label}");
+        }
     }
 
     #[test]

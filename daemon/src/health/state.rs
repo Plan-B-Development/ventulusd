@@ -140,6 +140,28 @@ pub struct HwmonFanState {
     pub updated_at: Instant,
 }
 
+/// The live speed of a monitor-only fan: an hwmon `fanN_input` with no `pwmN`
+/// beside it (DEC-514).
+///
+/// Display only. It is kept apart from [`HwmonFanState`] because nothing here
+/// can be commanded, so no control, stall or safety rule may read it as a
+/// header.
+#[derive(Debug, Clone)]
+pub struct MonitorFanState {
+    /// The id `GET /inventory/hwmon` `monitor_only_fans[]` gives the same fan.
+    pub id: String,
+    /// Canonical hwmon chip name.
+    pub chip_name: String,
+    /// The driver's `fanN_label`, else `fanN`.
+    pub label: String,
+    /// `None` when the last read failed or the first has not finished — never 0,
+    /// which is a stopped fan or an empty connector.
+    pub rpm: Option<u16>,
+    /// When the last read finished, whether or not it succeeded; when the fan
+    /// was found, before the first.
+    pub updated_at: Instant,
+}
+
 /// Cached state for a temperature sensor.
 #[derive(Debug, Clone)]
 pub struct CachedSensorReading {
@@ -422,6 +444,10 @@ pub struct DaemonState {
     pub hwmon_fans: HashMap<String, HwmonFanState>,
     /// AMD GPU fan states, keyed by `amd_gpu:<PCI_BDF>`.
     pub gpu_fans: HashMap<String, AmdGpuFanState>,
+    /// Monitor-only fans, in id order (DEC-514): `monitor_fans` on `/poll`.
+    /// Replaced whole by each pass of `polling::monitor_fan_poll_loop`, its one
+    /// producer.
+    pub monitor_fans: Vec<MonitorFanState>,
     /// Temperature sensor readings, keyed by stable sensor ID.
     pub sensors: HashMap<String, CachedSensorReading>,
     /// AIO pump state (placeholder).
@@ -794,6 +820,7 @@ impl Default for DaemonState {
             openfan_fans: HashMap::new(),
             hwmon_fans: HashMap::new(),
             gpu_fans: HashMap::new(),
+            monitor_fans: Vec::new(),
             sensors: HashMap::new(),
             aio: AioPumpState::default(),
             subsystem_timestamps: SubsystemTimestamps::default(),

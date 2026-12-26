@@ -28,10 +28,12 @@ fn boottime_now() -> Duration {
 
 use crate::health::cache::StateCache;
 use crate::health::state::{
-    AioPumpState, AmdGpuFanState, CachedSensorReading, DeviceLabel, HwmonFanState, OpenFanState,
+    AioPumpState, AmdGpuFanState, CachedSensorReading, DeviceLabel, HwmonFanState, MonitorFanState,
+    OpenFanState,
 };
 use crate::hwmon::gpu_detect::AmdGpuInfo;
 use crate::hwmon::intel_gpu_detect::IntelGpuInfo;
+use crate::hwmon::inventory::FanInputDescriptor;
 use crate::hwmon::nouveau_detect::NouveauGpuInfo;
 use crate::hwmon::nvml::NvmlBackend;
 use crate::hwmon::types::{SensorKind, SensorReading};
@@ -559,6 +561,131 @@ pub async fn hwmon_poll_loop(
             }
         }
     }
+}
+
+/// The shortest interval between two passes over the monitor-only fans. The
+/// daemon's poll interval can be 250 ms; a display value needs no more than
+/// this, and some of these drivers ask the firmware on every read.
+const MONITOR_FAN_MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How long one pass may run before the journal says so, once per pass.
+const MONITOR_FAN_PASS_OVERDUE: Duration = Duration::from_secs(5);
+
+/// Read the speed of every monitor-only fan — an hwmon `fanN_input` with no
+/// `pwmN` — for display (DEC-514).
+///
+/// [SAFETY] A loop of its own, not another leg of [`hwmon_poll_loop`]. That
+/// loop's blocking read carries the CPU temperatures the thermal emergency
+/// acts on, and these tachometers sit behind firmware calls (`hp_wmi_sensors`)
+/// and USB transfers (`corsairpsu`): one that hangs must cost these readings
+/// and no others. Nothing on a control or safety path reads the result.
+///
+/// Discovery runs at start, on `POST /hwmon/rescan`, and once when a fan's file
+/// has gone. The fans it finds are published before any is read. At most one
+/// pass is ever outstanding: the loop waits for it, and while it hangs every
+/// published age grows.
+pub async fn monitor_fan_poll_loop(
+    cache: Arc<StateCache>,
+    hwmon_root: &Path,
+    interval: Duration,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let hwmon_root = hwmon_root.to_path_buf();
+    let mut tick = tokio::time::interval(interval.max(MONITOR_FAN_MIN_INTERVAL));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut fans: Vec<FanInputDescriptor> = Vec::new();
+    let mut fans_changed = true;
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = shutdown.changed() => return,
+            _ = tick.tick() => {}
+        }
+
+        let discover = cache.take_monitor_fan_rescan() || fans_changed;
+        let root = hwmon_root.clone();
+        let known = std::mem::take(&mut fans);
+        let pass_cache = cache.clone();
+        let mut pass = tokio::task::spawn_blocking(move || {
+            let fans = if discover {
+                let found = discover_polled_monitor_fans(&root);
+                pass_cache.list_monitor_fans(&found);
+                found
+            } else {
+                known
+            };
+            let (states, any_gone) = read_monitor_fan_states(&fans);
+            (fans, states, any_gone)
+        });
+        let mut overdue = false;
+        let joined = loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => return,
+                joined = &mut pass => break joined,
+                _ = tokio::time::sleep(MONITOR_FAN_PASS_OVERDUE), if !overdue => {
+                    overdue = true;
+                    log::warn!(
+                        "A monitor-only fan is not answering; the speeds of all monitor-only \
+                         fans are stale until it does. Fan control is not affected"
+                    );
+                }
+            }
+        };
+        match joined {
+            Ok((found, states, any_gone)) => {
+                fans = found;
+                fans_changed = any_gone;
+                cache.update_monitor_fans(states);
+            }
+            Err(e) => {
+                log::error!("monitor-only fan read panicked: {e}");
+                fans_changed = true;
+            }
+        }
+    }
+}
+
+fn discover_polled_monitor_fans(root: &Path) -> Vec<FanInputDescriptor> {
+    match crate::hwmon::inventory::discover_monitor_only_fans(root) {
+        Ok(fans) => fans
+            .into_iter()
+            .filter(crate::hwmon::inventory::is_polled)
+            .collect(),
+        Err(e) => {
+            log::warn!("Monitor-only fan discovery failed: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// One reading per fan, and whether any fan's file has gone (its driver was
+/// unloaded), which is worth one new discovery. A fan whose file is still there
+/// but does not read stays listed with no speed.
+fn read_monitor_fan_states(fans: &[FanInputDescriptor]) -> (Vec<MonitorFanState>, bool) {
+    let mut any_gone = false;
+    let states = fans
+        .iter()
+        .map(|f| {
+            let rpm = match std::fs::read_to_string(&f.input_path) {
+                Ok(s) => s.trim().parse::<u16>().ok(),
+                Err(e) => {
+                    log::debug!("monitor-only fan '{}': read failed: {e}", f.id);
+                    any_gone |= !f.input_path.exists();
+                    None
+                }
+            };
+            MonitorFanState {
+                id: f.id.clone(),
+                chip_name: f.chip_name.clone(),
+                label: f.label.clone(),
+                rpm,
+                updated_at: Instant::now(),
+            }
+        })
+        .collect();
+    (states, any_gone)
 }
 
 /// Read RPM and current PWM for all discovered hwmon PWM headers.
@@ -2573,9 +2700,13 @@ mod tests {
             let shutdown_at = head
                 .find("shutdown.changed()")
                 .expect("a poll-loop select must have a shutdown arm");
-            let tick_at = head.find("tick.tick()").expect("...and a tick arm");
+            // The monitor-only fan loop also waits on its read (DEC-514).
+            let other_at = head
+                .find("tick.tick()")
+                .or_else(|| head.find("joined = &mut pass"))
+                .expect("...and a tick or read arm");
             assert!(
-                biased_at < shutdown_at && shutdown_at < tick_at,
+                biased_at < shutdown_at && shutdown_at < other_at,
                 "with `biased` the arms are polled in written order, so the shutdown \
                  arm must come FIRST — select #{n} has it after the tick, which makes \
                  `biased` actively worse than none"
@@ -3777,5 +3908,175 @@ mod tests {
         // Not reachable from the loop's own arithmetic today (backoff starts at 1
         // and only doubles), but the guard is load-bearing if that ever changes.
         assert!(attempts_this_cycle(5, 5, 0));
+    }
+
+    // ── DEC-514: monitor-only fans ───────────────────────────────────────
+
+    struct MonitorFanHarness {
+        cache: Arc<StateCache>,
+        shutdown_tx: watch::Sender<bool>,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    fn spawn_monitor_fan_loop(cache: Arc<StateCache>, root: &Path) -> MonitorFanHarness {
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (loop_cache, root) = (cache.clone(), root.to_path_buf());
+        let handle = tokio::spawn(async move {
+            monitor_fan_poll_loop(loop_cache, &root, Duration::from_millis(250), shutdown_rx).await;
+        });
+        MonitorFanHarness {
+            cache,
+            shutdown_tx,
+            handle,
+        }
+    }
+
+    fn write_fan_chip(root: &Path, dir: &str, chip: &str, fans: &[(&str, &str)]) {
+        let dir = root.join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("name"), format!("{chip}\n")).unwrap();
+        for (i, (label, rpm)) in fans.iter().enumerate() {
+            let n = i + 1;
+            fs::write(dir.join(format!("fan{n}_label")), format!("{label}\n")).unwrap();
+            fs::write(dir.join(format!("fan{n}_input")), format!("{rpm}\n")).unwrap();
+        }
+    }
+
+    fn monitor_rpms(cache: &StateCache) -> Vec<(String, Option<u16>)> {
+        cache
+            .snapshot()
+            .monitor_fans
+            .iter()
+            .map(|f| (f.label.clone(), f.rpm))
+            .collect()
+    }
+
+    /// Discovery, the values, what is left out, and that nothing here becomes a
+    /// header: a fan with a `pwmN` and a GPU's fan stay on their own surfaces.
+    #[tokio::test(start_paused = true)]
+    async fn monitor_fan_loop_publishes_live_speeds_and_only_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fan_chip(
+            tmp.path(),
+            "hwmon0",
+            "hp_wmi_sensors",
+            &[("CPU Fan", "900"), ("Rear Fan", "0")],
+        );
+        write_fan_chip(tmp.path(), "hwmon1", "nct6798", &[("Header", "700")]);
+        fs::write(tmp.path().join("hwmon1/pwm1"), "128\n").unwrap();
+        write_fan_chip(tmp.path(), "hwmon2", "amdgpu", &[("GPU", "1500")]);
+        write_fan_chip(
+            tmp.path(),
+            "hwmon3",
+            "d5next",
+            &[("Flow speed [dL/h]", "42")],
+        );
+        let h = spawn_monitor_fan_loop(Arc::new(StateCache::new()), tmp.path());
+
+        tokio::time::sleep(Duration::from_millis(500)).await; // pass 1
+        assert_eq!(
+            monitor_rpms(&h.cache),
+            vec![
+                ("CPU Fan".to_string(), Some(900)),
+                ("Rear Fan".to_string(), Some(0))
+            ]
+        );
+
+        fs::write(tmp.path().join("hwmon0/fan1_input"), "1200\n").unwrap();
+        tokio::time::sleep(Duration::from_millis(1000)).await; // pass 2
+        let snap = h.cache.snapshot();
+        assert_eq!(snap.monitor_fans[0].rpm, Some(1200), "the speed is live");
+        assert!(snap.hwmon_fans.is_empty() && snap.gpu_fans.is_empty());
+
+        h.shutdown_tx.send(true).unwrap();
+        h.handle.await.unwrap();
+    }
+
+    /// A fan that stops reading keeps its row without a number; a driver that
+    /// goes away takes its fans with it, unasked; one that arrives is found by a
+    /// rescan and not before.
+    #[tokio::test(start_paused = true)]
+    async fn monitor_fan_loop_follows_failed_vanished_and_new_fans() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fan_chip(tmp.path(), "hwmon0", "lenovo_ec", &[("CPU1 Fan", "800")]);
+        write_fan_chip(tmp.path(), "hwmon1", "sch5627", &[("Front", "600")]);
+        let h = spawn_monitor_fan_loop(Arc::new(StateCache::new()), tmp.path());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(h.cache.snapshot().monitor_fans.len(), 2, "precondition");
+
+        fs::write(tmp.path().join("hwmon0/fan1_input"), "garbage\n").unwrap();
+        fs::remove_dir_all(tmp.path().join("hwmon1")).unwrap();
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        assert_eq!(monitor_rpms(&h.cache), vec![("CPU1 Fan".to_string(), None)]);
+
+        write_fan_chip(tmp.path(), "hwmon2", "sch5627", &[("Rear", "500")]);
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        assert_eq!(h.cache.snapshot().monitor_fans.len(), 1, "not until asked");
+        h.cache.request_monitor_fan_rescan();
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(h.cache.snapshot().monitor_fans.len(), 2);
+
+        h.shutdown_tx.send(true).unwrap();
+        h.handle.await.unwrap();
+    }
+
+    /// Releases a read blocked opening a FIFO, a failed assertion included: the
+    /// runtime's drop waits for that read.
+    struct FifoRelease(std::path::PathBuf);
+    impl Drop for FifoRelease {
+        fn drop(&mut self) {
+            let _ = fs::OpenOptions::new().read(true).write(true).open(&self.0);
+        }
+    }
+
+    /// [SAFETY] DEC-514: a monitor-only fan whose read never returns costs its
+    /// own reading. The CPU temperature the thermal emergency acts on keeps
+    /// arriving, and the hung loop still ends at once on shutdown.
+    #[tokio::test]
+    async fn a_hung_monitor_fan_does_not_stop_cpu_readings() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_k10temp(tmp.path(), 55.0);
+        write_fan_chip(tmp.path(), "hwmon5", "corsairpsu", &[("psu fan", "0")]);
+        let fifo = tmp.path().join("hwmon5/fan1_input");
+        fs::remove_file(&fifo).unwrap();
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: `c` is a valid NUL-terminated path for the call.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let _release = FifoRelease(fifo);
+
+        let sensors = spawn_poll_loop(tmp.path().to_path_buf());
+        let fans = spawn_monitor_fan_loop(sensors.cache.clone(), tmp.path());
+
+        let first = async {
+            loop {
+                if let Some(s) = sensor_by_label(&sensors.cache, "Tctl") {
+                    return s.updated_at;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let first = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("the first CPU reading arrives");
+        let later = async {
+            while sensor_by_label(&sensors.cache, "Tctl").map(|s| s.updated_at) == Some(first) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), later)
+            .await
+            .expect("CPU readings keep arriving while the fan read hangs");
+        // The hung fan is listed with no speed and a growing age, not missing.
+        let snap = fans.cache.snapshot();
+        assert_eq!(snap.monitor_fans.len(), 1);
+        assert_eq!(snap.monitor_fans[0].rpm, None, "the read is still hung");
+        assert!(snap.monitor_fans[0].updated_at.elapsed() >= Duration::from_millis(500));
+
+        fans.shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), fans.handle)
+            .await
+            .expect("a hung read does not hold up shutdown")
+            .unwrap();
+        stop(sensors).await;
     }
 }

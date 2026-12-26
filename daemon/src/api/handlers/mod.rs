@@ -218,6 +218,20 @@ fn write_failing(snap: &DaemonState, id: &str, now: Instant) -> bool {
         .is_some_and(|f| f.failing(now))
 }
 
+/// Build `/poll`'s `monitor_fans[]` (DEC-514). Sorted by id at discovery.
+pub(crate) fn build_monitor_fan_entries(snap: &DaemonState, now: Instant) -> Vec<MonitorFanEntry> {
+    snap.monitor_fans
+        .iter()
+        .map(|f| MonitorFanEntry {
+            id: f.id.clone(),
+            chip_name: f.chip_name.clone(),
+            label: f.label.clone(),
+            rpm: f.rpm,
+            age_ms: now.duration_since(f.updated_at).as_millis() as u64,
+        })
+        .collect()
+}
+
 /// Build the sorted list of fan entries from a cache snapshot.
 pub(crate) fn build_fan_entries(snap: &DaemonState, now: Instant) -> Vec<FanEntry> {
     let mut fans: Vec<FanEntry> = Vec::new();

@@ -941,7 +941,7 @@ and an upload whose body has not arrived 10 s after its turn came answers `408`.
 
 | To | Use |
 |---|---|
-| Read state | `GET /status`, `GET /poll` (status, sensors and fans in one call), `GET /sensors`, `GET /sensors/history`, `GET /fans`, `GET /hwmon/headers` |
+| Read state | `GET /status`, `GET /poll` (status, sensors and fans in one call, with the live speeds of monitor-only fans), `GET /sensors`, `GET /sensors/history`, `GET /fans`, `GET /hwmon/headers` |
 | Diagnose the hardware | `GET /diagnostics/hardware`, `GET /inventory/hardware-readiness`, `GET /inventory/hwmon` |
 | Manage profiles | `GET`, `POST`, `PUT`, `DELETE /profiles`; `POST /profile/activate`, `/profile/deactivate`; `GET /profile/active` (§ Fan profiles) |
 | Change a fan for a moment | `POST /control/{control_id}/override` and its renew and release; `POST /fans/{fan_id}/identify` (§ Setting fan speeds) |

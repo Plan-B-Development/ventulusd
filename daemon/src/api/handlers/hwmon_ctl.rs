@@ -141,6 +141,7 @@ pub async fn hwmon_rescan_handler(
     state
         .sensor_rescan_requested
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    state.cache.request_monitor_fan_rescan();
 
     // DEC-207: a rescan is a discovery-changing event — proactively refresh the
     // shared hardware assessment (and the mirrored Dashboard rollup) once the poll

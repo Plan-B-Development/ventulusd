@@ -866,8 +866,8 @@ pub struct CoolingDevicesResponse {
 /// A monitor-only fan tachometer in the hwmon inventory (Phase 1) — an
 /// `fanN_input` with no matching `pwmN` control, i.e. RPM-readable but not
 /// controllable. Controllable fans appear under `pwm_controls` instead (with
-/// `rpm_available = true`). Structural only: the live RPM value is served via
-/// `/fans` + `/poll`, not here.
+/// `rpm_available = true`). Structural only: the live speed is `monitor_fans[]`
+/// on `/poll` ([`MonitorFanEntry`]), under the same id, not here.
 #[derive(Debug, Clone, Serialize)]
 pub struct FanInputEntry {
     pub id: String,
@@ -1421,6 +1421,11 @@ pub struct ControlCapability {
     /// setting only when this is true.
     #[serde(default)]
     pub curve_hysteresis: bool,
+    /// `/poll` carries `monitor_fans[]`, the live speed of every monitor-only
+    /// fan the daemon polls (DEC-514). An older daemon names these fans on
+    /// `/inventory/hwmon` and reports no speed for them.
+    #[serde(default)]
+    pub monitor_fans: bool,
 }
 
 /// Per-device-group capability info.
@@ -1901,6 +1906,24 @@ pub struct OpenFanRoleEntry {
     pub effective_min_pwm_pct: u8,
 }
 
+/// The live speed of a monitor-only fan: an hwmon `fanN_input` with no `pwmN`
+/// (DEC-514). Never on `/fans`, which lists only what has a duty.
+#[derive(Debug, Clone, Serialize)]
+pub struct MonitorFanEntry {
+    /// The id `GET /inventory/hwmon` `monitor_only_fans[]` gives the same fan.
+    /// Not a header id: nothing can control this fan.
+    pub id: String,
+    pub chip_name: String,
+    /// The driver's label, else `fanN`.
+    pub label: String,
+    /// Absent when the last read failed or the first has not finished. `0` is a
+    /// reading: a stopped fan or an empty connector.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpm: Option<u16>,
+    /// Time since the last read finished. It grows while a driver hangs.
+    pub age_ms: u64,
+}
+
 /// Response for `GET /poll` — combined sensors, fans, and status in one call.
 #[derive(Debug, Clone, Serialize)]
 pub struct PollResponse {
@@ -1908,6 +1931,9 @@ pub struct PollResponse {
     pub status: StatusResponse,
     pub sensors: Vec<SensorEntry>,
     pub fans: Vec<FanEntry>,
+    /// Speeds of the fans nothing can control (DEC-514), sorted by id. Always
+    /// present; empty on a machine with none.
+    pub monitor_fans: Vec<MonitorFanEntry>,
 }
 
 // ── Hardware diagnostics ────────────────────────────────────────────
@@ -3261,6 +3287,18 @@ mod tests {
             fan_index: 5,
         };
         expect(&serde_json::to_value(&fan_input).unwrap(), "FanInputEntry");
+
+        let monitor_fan = MonitorFanEntry {
+            id: "hwmon:hp_wmi_sensors:wmi:fan1:CPU Fan".into(),
+            chip_name: "hp_wmi_sensors".into(),
+            label: "CPU Fan".into(),
+            rpm: Some(900),
+            age_ms: 10,
+        };
+        expect(
+            &serde_json::to_value(&monitor_fan).unwrap(),
+            "MonitorFanEntry",
+        );
 
         let default_cpu = DefaultCpuEntry {
             sensor_id: "hwmon:k10temp:pci0:Tctl".into(),

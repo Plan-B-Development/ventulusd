@@ -5,6 +5,15 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+### Added
+
+- **Live speeds of monitor-only fans.** `GET /poll` carries `monitor_fans[]`: the speed of every
+  fan the kernel reports with no way to control it, as on many OEM workstations, power supplies
+  and older liquid coolers. Until now the daemon only named them. They are read apart from the
+  temperatures, so a fan driver that hangs cannot delay thermal protection, and nothing that
+  controls a fan reads them. New capability `control.monitor_fans`. Fans of `asus_wmi_sensors`
+  are left out, because frequent reads can stop fans on some of those boards.
+
 ## [5.8.0] — 2026-12-26
 
 Pairs with `ventulus` >= v2.23.0; ventulus 6.3.0 is the matching GUI release, and shows the

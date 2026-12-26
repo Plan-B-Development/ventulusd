@@ -315,6 +315,29 @@
       }
     },
     {
+      "daemon": "MonitorFanEntry",
+      "gui": "MonitorFan",
+      "endpoints": [
+        "GET /poll .monitor_fans[]"
+      ],
+      "fields": [
+        "id",
+        "chip_name",
+        "label",
+        "rpm",
+        "age_ms"
+      ],
+      "must_be_read": [
+        "chip_name",
+        "rpm",
+        "age_ms"
+      ],
+      "not_assertable": {
+        "id": "the name is too common to prove a read site; it matches unrelated code everywhere (see test_not_assertable_names_are_really_ambiguous)",
+        "label": "the name is too common to prove a read site; it matches unrelated code everywhere (see test_not_assertable_names_are_really_ambiguous)"
+      }
+    },
+    {
       "daemon": "DefaultCpuEntry",
       "gui": "DefaultCpuSensor",
       "endpoints": [
@@ -2291,7 +2314,8 @@
         "openfan_firmware_maintenance",
         "openfan_firmware_write",
         "openfan_firmware_silent_update",
-        "curve_hysteresis"
+        "curve_hysteresis",
+        "monitor_fans"
       ],
       "must_be_read": [
         "profile_storage",
@@ -2333,6 +2357,7 @@
         "openfan_firmware_maintenance": "read through services/daemon_features.py::daemon_supports, keyed by the feature id DAEMON_FEATURE_CAPABILITY_FLAGS maps to this flag (checked by test_registry_flags_are_really_gated)",
         "openfan_firmware_write": "read through services/daemon_features.py::daemon_supports, keyed by the feature id DAEMON_FEATURE_CAPABILITY_FLAGS maps to this flag (checked by test_registry_flags_are_really_gated)",
         "openfan_firmware_silent_update": "read through services/daemon_features.py::daemon_supports, keyed by the feature id DAEMON_FEATURE_CAPABILITY_FLAGS maps to this flag (checked by test_registry_flags_are_really_gated)",
+        "monitor_fans": "read through services/daemon_features.py::daemon_supports, keyed by the feature id DAEMON_FEATURE_CAPABILITY_FLAGS maps to this flag (checked by test_registry_flags_are_really_gated)",
         "curve_hysteresis": "read through services/daemon_features.py::daemon_supports, keyed by the feature id DAEMON_FEATURE_CAPABILITY_FLAGS maps to this flag (checked by test_registry_flags_are_really_gated)"
       },
       "note": "Enrolled by the 2026-10-08 GUI-daemon interop audit, batch 7: the status half of /poll had no shared pin. This entry is also the cross-repo pin on capability flag names: every value in the GUI's DAEMON_FEATURE_CAPABILITY_FLAGS must be one of these fields (test_every_registry_flag_is_a_control_capability_field)."
