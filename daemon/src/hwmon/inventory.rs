@@ -18,7 +18,8 @@ use crate::error::HwmonError;
 use super::util::{device_id_from_path, read_sysfs_string};
 
 /// A monitor-only fan tachometer: an hwmon `fanN_input` with no matching
-/// `pwmN` control. RPM-readable but not controllable.
+/// `pwmN` control, or on a chip whose numbers pair nothing
+/// (`chip_db::tachs_are_unpaired`). RPM-readable but not controllable.
 #[derive(Debug, Clone)]
 pub struct FanInputDescriptor {
     /// Stable identifier `hwmon:<chip>:<device_id>:fan<N>:<label>` — the hwmon
@@ -146,13 +147,16 @@ fn discover_device_monitor_only_fans(
 
     fan_indices.sort_unstable();
 
+    let paired = !crate::hwmon::chip_db::tachs_are_unpaired(&chip_name);
+
     let mut fans = Vec::new();
     for fan_index in fan_indices {
         // Same-index pairing (mirrors `pwm_discovery`, which reads
         // `fan{pwm_index}_input`): a `fanN_input` is "controllable" iff `pwmN`
         // exists. Skip those — they are already surfaced as PWM headers with
-        // `rpm_available = true`. What remains is monitor-only.
-        if hwmon_dir.join(format!("pwm{fan_index}")).exists() {
+        // `rpm_available = true`. What remains is monitor-only. On a chip whose
+        // numbers do not pair, every tachometer remains (DEC-514).
+        if paired && hwmon_dir.join(format!("pwm{fan_index}")).exists() {
             continue;
         }
 
@@ -313,6 +317,23 @@ mod tests {
         let fans = discover_monitor_only_fans(tmp.path()).unwrap();
         assert_eq!(fans.len(), 1);
         assert_eq!(fans[0].fan_index, 3);
+    }
+
+    /// DEC-514: a server fan controller's `fan1` is not `pwm1`'s fan, so it is
+    /// listed here with the rest.
+    #[test]
+    fn every_tachometer_of_an_unpaired_chip_is_listed() {
+        for (chip, expected) in [("nct7904", 3), ("w83795g", 3), ("nct6798", 1)] {
+            let tmp = tempfile::tempdir().unwrap();
+            create_fan_fixture(
+                tmp.path(),
+                "hwmon0",
+                chip,
+                &[(1, None, true), (2, None, true), (9, None, false)],
+            );
+            let fans = discover_monitor_only_fans(tmp.path()).unwrap();
+            assert_eq!(fans.len(), expected, "{chip}");
+        }
     }
 
     #[test]

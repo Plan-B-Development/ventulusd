@@ -308,8 +308,9 @@ pub fn build_readiness(inp: &ReadinessInputs) -> Vec<ReadinessItem> {
             "hwmon",
             "Monitor-only fan tachometers detected",
             format!(
-                "{} fan RPM input(s) have no matching PWM control — their speed can be read but \
-                 not set.",
+                "{} fan RPM input(s) are not matched to a PWM control: their speed can be read, \
+                 and either nothing Linux sees sets it or the chip does not say which control \
+                 does.",
                 inp.monitor_only_fan_count
             ),
         ));

@@ -34,7 +34,8 @@ pub struct PwmHeaderDescriptor {
     pub pwm_path: String,
     /// Path to the `pwmN_enable` file (if it exists).
     pub enable_path: Option<String>,
-    /// Whether `fanN_input` exists (RPM reading available).
+    /// Whether `fanN_input` exists and is this header's tachometer — never on a
+    /// chip whose numbers do not pair (`chip_db::tachs_are_unpaired`).
     pub rpm_available: bool,
     /// Path to `fanN_input` for RPM reading (if it exists).
     pub rpm_path: Option<String>,
@@ -204,13 +205,17 @@ fn discover_device_pwm(
 
     pwm_files.sort_by_key(|(idx, _)| *idx);
 
+    // [SAFETY] DEC-514: `fanN` is this header's tachometer only where the chip
+    // pairs them by number. Without that, the header has none.
+    let tach_paired = !crate::hwmon::chip_db::tachs_are_unpaired(&chip_name);
+
     let mut headers = Vec::new();
     for (pwm_index, pwm_path) in pwm_files {
         let enable_path = hwmon_dir.join(format!("pwm{pwm_index}_enable"));
         let supports_enable = enable_path.exists();
 
         let fan_input = hwmon_dir.join(format!("fan{pwm_index}_input"));
-        let rpm_available = fan_input.exists();
+        let rpm_available = tach_paired && fan_input.exists();
 
         // Try label sources in priority order
         let label = read_label(hwmon_dir, pwm_index);
@@ -245,8 +250,17 @@ fn discover_device_pwm(
 
         // Read-only capability audit + the alarm path (AIO-MB Phase 4). Pure
         // reads; this adds no write path to discovery.
-        let caps = crate::hwmon::header_caps::read_header_caps(hwmon_dir, pwm_index);
-        let alarm_path = crate::hwmon::header_caps::alarm_path(hwmon_dir, pwm_index);
+        let mut caps = crate::hwmon::header_caps::read_header_caps(hwmon_dir, pwm_index);
+        let mut alarm_path = crate::hwmon::header_caps::alarm_path(hwmon_dir, pwm_index);
+        if !tach_paired {
+            // `fanN_min`, `fanN_pulses` and `fanN_alarm` describe the same
+            // unrelated fan as `fanN_input`.
+            caps = crate::hwmon::header_caps::HeaderCaps {
+                pwm_freq_hz: caps.pwm_freq_hz,
+                ..Default::default()
+            };
+            alarm_path = None;
+        }
 
         // Read pwmN_mode if present (0=DC, 1=PWM)
         let mode_path = hwmon_dir.join(format!("pwm{pwm_index}_mode"));
@@ -394,6 +408,40 @@ mod tests {
         assert!(headers[0].supports_enable);
         assert!(headers[0].rpm_available);
         assert_eq!(headers[0].label, "pwm1");
+    }
+
+    /// [SAFETY] DEC-514: on a chip with more tachometers than outputs, `fan1` is
+    /// not `pwm1`'s fan. The header has no tachometer, alarm or fan limit, and is
+    /// still found and writable, so the thermal emergency keeps its reach. The
+    /// same tree under a chip that does pair them is the control.
+    #[test]
+    fn a_header_on_an_unpaired_chip_has_no_tachometer() {
+        for (chip, paired) in [
+            ("nct6798", true),
+            ("nct7904", false),
+            ("w83795g", false),
+            ("w83795adg", false),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = create_pwm_fixture(tmp.path(), "hwmon0", chip, &[(1, None, true, true)]);
+            fs::write(dir.join("fan1_alarm"), "1\n").unwrap();
+            fs::write(dir.join("fan1_min"), "300\n").unwrap();
+            fs::write(dir.join("pwm1_freq"), "25000\n").unwrap();
+
+            let headers = discover_pwm_headers(tmp.path(), &BoardContext::default()).unwrap();
+            let h = &headers[0];
+            assert_eq!(h.rpm_available, paired, "{chip}");
+            assert_eq!(h.rpm_path.is_some(), paired, "{chip}");
+            assert_eq!(h.alarm_path.is_some(), paired, "{chip}");
+            assert_eq!(h.caps.rpm_min_threshold.is_some(), paired, "{chip}");
+            assert_eq!(h.caps.pwm_freq_hz, Some(25000), "{chip}");
+            assert!(h.is_writable && h.supports_enable, "{chip}");
+            assert_eq!(
+                crate::hwmon::pwm_control::forced_target_ids_of(&headers).len(),
+                1,
+                "{chip}: still reached by the thermal emergency"
+            );
+        }
     }
 
     #[test]

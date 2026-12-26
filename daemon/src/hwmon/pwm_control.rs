@@ -4846,6 +4846,84 @@ mod tests {
         }
     }
 
+    /// `pwm1` of an `nct7904`. The driver refuses a mode outside 1..=2 with
+    /// `EINVAL`, and 2 as well where the channel was manual when it was probed
+    /// (`auto_works` false).
+    #[derive(Clone)]
+    struct Nct7904 {
+        mode: Arc<Mutex<u8>>,
+        duty: Arc<Mutex<u8>>,
+        auto_works: bool,
+    }
+
+    impl SysfsWriter for Nct7904 {
+        fn write_file(&mut self, path: &str, value: &str) -> Result<(), HwmonError> {
+            let v: u8 = value.trim().parse().unwrap();
+            if path.ends_with("pwm1_enable") {
+                if !(v == 1 || (v == 2 && self.auto_works)) {
+                    return Err(HwmonError::WriteError {
+                        path: path.into(),
+                        message: "refused by the driver".into(),
+                    });
+                }
+                *self.mode.lock() = v;
+            } else {
+                *self.duty.lock() = v;
+            }
+            Ok(())
+        }
+        fn read_file(&self, path: &str) -> Result<String, HwmonError> {
+            let v = if path.ends_with("pwm1_enable") {
+                *self.mode.lock()
+            } else {
+                *self.duty.lock()
+            };
+            Ok(format!("{v}\n"))
+        }
+    }
+
+    /// [SAFETY] DEC-514: an `nct7904` header goes back to automatic, or to its
+    /// duty where it was manual. Where the driver refuses automatic it ends at
+    /// full speed, never at the daemon's duty.
+    #[test]
+    fn an_nct7904_header_is_handed_back_as_far_as_its_driver_allows() {
+        use HandBackOutcome::{FullSpeed, Restored};
+        for (auto_works, found, outcome, mode, duty) in [
+            (true, 2, Restored, 2, percent_to_raw(35)),
+            (false, 1, Restored, 1, 90),
+            (false, 2, FullSpeed, 1, 255),
+        ] {
+            let fake = Nct7904 {
+                mode: Arc::new(Mutex::new(found)),
+                duty: Arc::new(Mutex::new(90)),
+                auto_works,
+            };
+            let mut header = make_header("srv", "pwm1", 0);
+            header.chip_name = "nct7904".into();
+            header.rpm_available = false;
+            header.rpm_path = None;
+            let mut ctrl = HwmonPwmController::new(
+                vec![header],
+                LeaseManager::new(),
+                Box::new(fake.clone()),
+                Arc::new(StateCache::new()),
+            );
+            let lease = engine_lease(&mut ctrl);
+            ctrl.set_pwm("srv", 35, &lease).unwrap();
+            assert_eq!(*fake.mode.lock(), 1, "precondition, taken");
+            assert_eq!(
+                ctrl.hand_back("srv", &lease).unwrap(),
+                Some(outcome),
+                "found in mode {found}, automatic accepted: {auto_works}"
+            );
+            assert_eq!(
+                (*fake.mode.lock(), *fake.duty.lock()),
+                (mode, duty),
+                "found in mode {found}, automatic accepted: {auto_works}"
+            );
+        }
+    }
+
     fn ryujin_header(idx: u8, enable: bool) -> PwmHeaderDescriptor {
         let label = if idx == 1 {
             "Pump speed"

@@ -14,6 +14,16 @@ rename. Version numbers carry on from Control-OFC.
   controls a fan reads them. New capability `control.monitor_fans`. Fans of `asus_wmi_sensors`
   are left out, because frequent reads can stop fans on some of those boards.
 
+### Fixed
+
+- **An `nct7904` server fan controller no longer shows the wrong fan's speed.** The chip
+  has more speed inputs than fan outputs, but the daemon paired them by number and fed the
+  result to the pump stall response. Its headers now carry no speed (`rpm_available` is
+  `false`) and every input is a monitor-only fan. Control and the thermal emergency are
+  unchanged. **A pump on one of its headers no longer has stall detection**, which was
+  reading an unproven input.
+- **The management-controller warning covers that chip too.**
+
 ## [5.8.0] — 2026-12-26
 
 Pairs with `ventulus` >= v2.23.0; ventulus 6.3.0 is the matching GUI release, and shows the

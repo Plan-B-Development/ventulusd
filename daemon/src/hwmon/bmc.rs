@@ -111,15 +111,16 @@ pub fn assess(sys: &Path, headers: &[PwmHeaderDescriptor]) -> (BmcFacts, Vec<Str
     (facts, silent)
 }
 
-/// The Super-I/O chips whose every fan reads 0 RPM, out of `writable` — the
+/// The board fan chips whose every fan reads 0 RPM, out of `writable` — the
 /// `(chip name, device id)` of each chip with a header the daemon could write.
 ///
 /// A chip counts only when at least one `fanN_input` was read and every one read
 /// zero: a failed read is not a stopped fan, and a chip with no tachometer says
 /// nothing. Read from sysfs, not the fan cache, so an assessment made before the
 /// first poll does not mistake "not polled yet" for either answer. Restricted to
-/// Super-I/O chips because a USB fan hub with nothing plugged in reads 0 too,
-/// and no BMC has anything to do with it.
+/// Super-I/O chips and the `nct7904` server fan controller (DEC-514)
+/// because a USB fan hub with nothing plugged in reads 0 too, and no BMC has
+/// anything to do with it.
 fn chips_with_silent_fans(hwmon_root: &Path, writable: &[(String, String)]) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(hwmon_root) else {
         return Vec::new();
@@ -128,7 +129,9 @@ fn chips_with_silent_fans(hwmon_root: &Path, writable: &[(String, String)]) -> V
         .filter_map(|e| {
             let dir = e.ok()?.path();
             let chip = read_chip_name(&dir).ok()?.canonical;
-            if !crate::hwmon::chip_db::is_known_superio_chip(&chip) {
+            if !(crate::hwmon::chip_db::is_known_superio_chip(&chip)
+                || crate::hwmon::chip_db::tachs_are_unpaired(&chip))
+            {
                 return None;
             }
             let device_id = device_id_for_hwmon_dir(&dir);
@@ -246,13 +249,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_superio_chip_with_a_writable_header_can_be_silent() {
+    fn only_a_board_fan_chip_with_a_writable_header_can_be_silent() {
         let tmp = tempfile::tempdir().unwrap();
         chip(tmp.path(), "hwmon2", "nct6798", &[Some("0")]);
         chip(tmp.path(), "hwmon3", "arctic_fan", &[Some("0")]);
-        let all = writable(&["nct6798", "arctic_fan"]);
+        chip(tmp.path(), "hwmon4", "nct7904", &[Some("0"); 12]);
+        chip(tmp.path(), "hwmon5", "w83795g", &[Some("0"), Some("900")]);
+        let all = writable(&["nct6798", "arctic_fan", "nct7904", "w83795g"]);
         // Presence first, so the empty answer below is the gate and not the tree.
-        assert_eq!(chips_with_silent_fans(tmp.path(), &all), ["nct6798"]);
+        assert_eq!(
+            chips_with_silent_fans(tmp.path(), &all),
+            ["nct6798", "nct7904"]
+        );
         assert!(chips_with_silent_fans(tmp.path(), &writable(&["arctic_fan"])).is_empty());
         assert!(chips_with_silent_fans(tmp.path(), &[]).is_empty());
     }

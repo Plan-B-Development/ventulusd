@@ -330,6 +330,25 @@ pub fn is_known_superio_chip(chip_name: &str) -> bool {
     expected_driver_for_chip(chip_name) != "unknown"
 }
 
+/// A chip whose `fanN` says nothing about its `pwmN` (DEC-514).
+///
+/// [SAFETY] Everywhere else the daemon reads `fanN_input` as the speed of the
+/// fan `pwmN` drives, and the pump stall response acts on it. These chips have
+/// more tachometers than outputs (the `nct7904` up to 12 for 4) and the board
+/// maker wires them freely, so the number pairs nothing: another fan's zero
+/// could raise a healthy pump, and another fan's speed could hide a stopped one.
+/// Their headers therefore carry no tachometer, and every `fanN` is listed as a
+/// monitor-only fan.
+///
+/// The two `w83795` names are a guard, not support: that driver still registers
+/// with `hwmon_device_register`, which leaves `name`, `pwmN` and `fanN_input`
+/// under `hwmonN/device/`, so discovery skips the chip and the daemon neither
+/// shows nor controls its fans. A kernel that converts the driver would make it
+/// appear, and must not make it mispair.
+pub fn tachs_are_unpaired(chip_name: &str) -> bool {
+    matches!(chip_name, "nct7904" | "w83795g" | "w83795adg")
+}
+
 /// Detect which known hwmon kernel modules are currently loaded.
 pub fn detect_loaded_modules() -> Vec<KernelModuleInfo> {
     detect_loaded_modules_from(Path::new("/proc/modules"), Path::new("/sys/module"))

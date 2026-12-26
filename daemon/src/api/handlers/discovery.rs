@@ -469,10 +469,9 @@ pub(crate) async fn start_control_path_discovery(
         );
     }
 
-    // Monitor-only tachs (scope Q5). These are invisible to `/hwmon/headers` and
-    // are NOT on the 1 Hz poll — deliberately, so the poll's cost stays flat.
-    // They are read directly for the duration of this run and nowhere else, which
-    // is what makes §2's "tach signal with no discovered controllable PWM"
+    // Monitor-only tachs (scope Q5). These are invisible to `/hwmon/headers`, and
+    // the display-only copy on `/poll` (DEC-514) leaves some out, so this run
+    // reads them itself, which is what makes §2's "tach signal with no discovered controllable PWM"
     // outcome representable at all.
     match crate::hwmon::inventory::discover_monitor_only_fans(monitor_only_root) {
         Ok(fans) => {
