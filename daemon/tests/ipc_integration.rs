@@ -9680,6 +9680,15 @@ async fn uds_post_json_bytes(
     path: &str,
     body: Vec<u8>,
 ) -> (u16, serde_json::Value) {
+    uds_send_json_bytes(socket_path, "POST", path, body).await
+}
+
+async fn uds_send_json_bytes(
+    socket_path: &str,
+    method: &str,
+    path: &str,
+    body: Vec<u8>,
+) -> (u16, serde_json::Value) {
     let stream = UnixStream::connect(socket_path).await.unwrap();
     let io = TokioIo::new(stream);
     let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
@@ -9687,7 +9696,7 @@ async fn uds_post_json_bytes(
         let _ = conn.await;
     });
     let req = Request::builder()
-        .method("POST")
+        .method(method)
         .uri(path)
         .header("host", "localhost")
         .header("content-type", "application/json")
@@ -10185,6 +10194,46 @@ async fn small_routes_refuse_a_body_over_64_kib_and_profile_uploads_do_not() {
     assert_eq!(body["valid"], true);
     let (st, body) = uds_send(&sock, "PUT", "/profiles/big?validate_only=true", Some(&big)).await;
     assert_eq!(st, 200, "{body}");
+}
+
+/// A document that hides its nesting from serde_json's depth limit: each layer is
+/// 120 arrays deep and carries the next layer as text under the key serde_json
+/// reserves for `RawValue` (RUSTSEC-2026-0650).
+fn hidden_nesting(layers: usize) -> Vec<u8> {
+    let mut nested = "1".to_string();
+    for _ in 0..layers {
+        let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    nested.into_bytes()
+}
+
+/// RUSTSEC-2026-0650: serde_json before 1.0.157 recursed through every hidden
+/// layer, so one upload under the profile cap overflowed the stack and aborted
+/// the daemon. Both upload routes must refuse it and keep serving. axum turns
+/// on the `raw_value` feature that makes this reachable.
+#[tokio::test]
+async fn a_profile_upload_with_hidden_nesting_is_refused_not_a_stack_overflow() {
+    let (state, _store) = state_with_temp_store();
+    let (sock, _tx, _d) = start_test_server(state).await;
+    let bytes = hidden_nesting(400);
+    assert!(
+        bytes.len() < server::PROFILE_BODY_LIMIT,
+        "precondition: the size cap does not refuse it first ({} bytes)",
+        bytes.len()
+    );
+
+    let (st, body) =
+        uds_post_json_bytes(&sock, "/profiles?validate_only=true", bytes.clone()).await;
+    assert_eq!(st, 422, "{body}");
+    let (st, body) =
+        uds_send_json_bytes(&sock, "PUT", "/profiles/deep?validate_only=true", bytes).await;
+    assert_eq!(st, 422, "{body}");
+
+    let (st, _) = uds_get(&sock, "/status").await;
+    assert_eq!(st, 200, "the daemon is still serving");
 }
 
 /// Start a server on `router` with the production accept-loop limits.

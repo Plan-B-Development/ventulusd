@@ -28,6 +28,12 @@ management-controller notice and the workstation-board advice on the Hardware pa
 
 ### Fixed
 
+- **A crafted profile upload can no longer crash the daemon.** `serde_json` before 1.0.157
+  could be made to recurse past its own depth limit (RUSTSEC-2026-0650), and the two profile
+  upload routes accept a body large enough to overflow the stack. Any local user could crash
+  the daemon that way. Such an upload is now refused with `422`. The update to 1.0.157 also
+  covers RUSTSEC-2026-0649 and RUSTSEC-2026-0659, and `pin-project-lite` moves to 0.2.19
+  because 0.2.17 was withdrawn.
 - **A Lenovo ThinkStation P8's memory temperatures no longer count as CPU temperatures.**
   The kernel's `lenovo-ec-sensors` driver names two of its memory sensors `CPU_DIMM_BANK1`
   and `CPU_DIMM_BANK2`, and the daemon took "CPU" in the name at its word. Both joined the
