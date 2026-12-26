@@ -2150,6 +2150,8 @@ pub struct BmcInfo {
     /// `vendor:device` of each distinct ASPEED PCI function, e.g.
     /// `["1a03:1150", "1a03:2000"]`.
     pub aspeed_pci_ids: Vec<String>,
+    /// DEC-514: the firmware's SMBIOS table declares an IPMI interface (type 38).
+    pub smbios_ipmi: bool,
 }
 
 impl BmcInfo {
@@ -2158,6 +2160,7 @@ impl BmcInfo {
         facts.is_present().then_some(Self {
             ipmi_interfaces: facts.ipmi_interfaces,
             aspeed_pci_ids: facts.aspeed_pci_ids,
+            smbios_ipmi: facts.smbios_ipmi,
         })
     }
 }
@@ -2584,6 +2587,12 @@ pub struct BoardInfo {
     /// `MM/DD/YYYY`; passed through, not parsed). `None` when absent — unlike
     /// the three fields above, which predate the rule and read `""`.
     pub bios_date: Option<String>,
+    /// DEC-514. The computer's maker (DMI `sys_vendor`) and model, which on an
+    /// OEM machine say more than the board's part number. Passed through, so a
+    /// self-built PC can report a placeholder. `None` when absent. Never a serial
+    /// number, UUID, service tag or asset tag.
+    pub system_vendor: Option<String>,
+    pub system_model: Option<String>,
 }
 
 // ── PWM verification ──────────────────────────────────────────────
@@ -3713,6 +3722,8 @@ mod tests {
             name: "X870E AORUS MASTER".into(),
             bios_version: "F14c".into(),
             bios_date: Some("08/14/2025".into()),
+            system_vendor: Some("Gigabyte".into()),
+            system_model: Some("X870E AORUS MASTER".into()),
         };
         expect(&serde_json::to_value(&board).unwrap(), "BoardInfo");
         let kernel_module = KernelModuleInfo {
@@ -3848,6 +3859,7 @@ mod tests {
             bmc: Some(BmcInfo {
                 ipmi_interfaces: vec!["ipmi0".into()],
                 aspeed_pci_ids: vec!["1a03:2000".into()],
+                smbios_ipmi: true,
             }),
         };
         expect(
@@ -4331,6 +4343,8 @@ mod tests {
                     name: "X870E AORUS MASTER".into(),
                     bios_version: "F14c".into(),
                     bios_date: Some("08/14/2025".into()),
+                    system_vendor: Some("Gigabyte".into()),
+                    system_model: Some("X870E AORUS MASTER".into()),
                 },
                 kernel_release: Some("6.18.2-1-cachyos".into()),
                 expected_chips: Vec::new(),

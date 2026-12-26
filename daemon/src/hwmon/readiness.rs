@@ -140,6 +140,8 @@ pub struct ReadinessInputs {
     pub pwm_failed: usize,
     /// What points at a management controller (DEC-513).
     pub bmc: crate::hwmon::bmc::BmcFacts,
+    /// Who made the computer (DMI `sys_vendor`, DEC-514). Wording only.
+    pub system_vendor: Option<String>,
     /// Super-I/O chips with a writable header whose every fan reads 0 RPM
     /// ([`crate::hwmon::bmc::assess`]). Read only with a BMC.
     pub silent_fan_chips: Vec<String>,
@@ -201,23 +203,25 @@ pub fn build_readiness(inp: &ReadinessInputs) -> Vec<ReadinessItem> {
 
     // ── PWM control availability ──
     if inp.pwm_total == 0 {
-        items.push(
-            ReadinessItem::new(
-                "no_pwm_controls",
-                ReadinessSeverity::Warning,
-                "pwm",
-                "No motherboard PWM fan controls detected",
-                "No hwmon pwmN control was discovered, so motherboard-header fan control is \
+        let item = ReadinessItem::new(
+            "no_pwm_controls",
+            ReadinessSeverity::Warning,
+            "pwm",
+            "No motherboard PWM fan controls detected",
+            "No hwmon pwmN control was discovered, so motherboard-header fan control is \
                  unavailable (any OpenFan / GPU paths are separate)."
-                    .into(),
-            )
-            .action(
-                "Load the Super-I/O driver for your chip (e.g. it87 via DKMS, or nct6775). A \
-                 reboot or module reload may be required.",
-            )
-            .blocks_control()
-            .reboot(),
-        );
+                .into(),
+        )
+        .blocks_control();
+        items.push(match firmware_fan_advice(inp) {
+            Some(advice) => item.action(&advice),
+            None => item
+                .action(
+                    "Load the Super-I/O driver for your chip (e.g. it87 via DKMS, or nct6775). A \
+                     reboot or module reload may be required.",
+                )
+                .reboot(),
+        });
     } else {
         items.push(ReadinessItem::new(
             "pwm_controls_present",
@@ -389,6 +393,32 @@ pub fn build_readiness(inp: &ReadinessInputs) -> Vec<ReadinessItem> {
     items
 }
 
+/// What to do about missing fan controls where a driver is unlikely to be the
+/// answer (DEC-514): a machine with a BMC, or one from a maker that runs the fans
+/// from firmware. `None` on every other machine, where a driver usually is.
+fn firmware_fan_advice(inp: &ReadinessInputs) -> Option<String> {
+    // Passive detection cannot see most chips whose driver is not loaded, so an
+    // empty section proves nothing and the text must not say it does.
+    let only_if = "Do not load a fan driver on a guess: load one the Hardware page's Super-I/O \
+                   Architecture section names, or one you know this board needs. An empty \
+                   section does not prove there is no fan chip; the opt-in Super-I/O port probe \
+                   can check";
+    if inp.bmc.is_present() {
+        return Some(format!(
+            "This machine has a management controller (BMC), which may run the fans: set them in \
+             the BMC's web page or the BIOS. {only_if}."
+        ));
+    }
+    let vendor = inp.system_vendor.as_deref()?;
+    crate::hwmon::chip_db::is_firmware_fan_vendor(vendor).then(|| {
+        format!(
+            "{vendor} computers usually run their fans from the firmware, and Linux can control \
+             them on few models. {only_if}. The Hardware Compatibility guide says what is known \
+             for this maker."
+        )
+    })
+}
+
 /// The one BMC item (DEC-513): a warning where a chip's fans all read 0 RPM, an
 /// informational note where only the BMC was seen, nothing without one.
 ///
@@ -411,6 +441,9 @@ fn bmc_item(inp: &ReadinessInputs) -> Option<ReadinessItem> {
             inp.bmc.aspeed_pci_ids.join(", ")
         ));
     }
+    if inp.bmc.smbios_ipmi {
+        evidence.push("the firmware's own IPMI record (SMBIOS)".into());
+    }
     let evidence = evidence.join(" and ");
     if inp.silent_fan_chips.is_empty() {
         return Some(
@@ -425,10 +458,12 @@ fn bmc_item(inp: &ReadinessInputs) -> Option<ReadinessItem> {
                      are always its own. Ventulus neither sees nor controls fans through a BMC."
                 ),
             )
-            .action(
+            .action(if inp.pwm_total == 0 {
+                "Set the BMC's own fans in the BMC's web page or the BIOS."
+            } else {
                 "Run fan-control verification on each header before relying on a profile, and \
-                 set the BMC's own fans in the BMC's web page or the BIOS.",
-            ),
+                 set the BMC's own fans in the BMC's web page or the BIOS."
+            }),
         );
     }
     Some(
@@ -563,6 +598,7 @@ impl HardwareAssessment {
                      The Hardware page's Super-I/O Architecture section names the kernel that \
                      does."
                         .into();
+                item.reboot_may_be_required = true;
             }
         }
         items.extend(superio_readiness_items(&superio));
@@ -1290,6 +1326,7 @@ mod tests {
             pwm_verified: 0,
             pwm_failed: 0,
             bmc: Default::default(),
+            system_vendor: None,
             silent_fan_chips: Vec::new(),
         });
         let loaded = superio_readiness_items(&report(true));
@@ -1348,6 +1385,32 @@ mod tests {
         assert!(noted.contains("names the kernel"), "{noted}");
     }
 
+    /// DEC-514: a newer kernel needs a reboot, also on a board with a BMC, whose
+    /// own advice does not.
+    #[test]
+    fn a_newer_kernel_needs_a_reboot_on_a_board_with_a_bmc_too() {
+        let reboot = |note: Option<&str>| {
+            let items = build_readiness(&ReadinessInputs {
+                bmc: crate::hwmon::bmc::BmcFacts {
+                    smbios_ipmi: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            let superio = crate::hwmon::superio::SuperIoReport {
+                arch_supported: true,
+                chips: vec![],
+                notes: vec![],
+                signed_modules_only: None,
+                kernel_board_note: note.map(str::to_string),
+            };
+            let a = HardwareAssessment::from_parts(items, superio);
+            get(&a.items, "no_pwm_controls").reboot_may_be_required
+        };
+        assert!(!reboot(None));
+        assert!(reboot(Some("NOTE")));
+    }
+
     /// Exactly one BMC item: none without a BMC (even with silent fans), a note
     /// with one, and a warning instead of the note once a chip's fans all read
     /// zero. It never blocks control.
@@ -1367,6 +1430,7 @@ mod tests {
                     } else {
                         vec![]
                     },
+                    smbios_ipmi: false,
                 },
                 silent_fan_chips: silent.iter().map(|s| s.to_string()).collect(),
                 ..Default::default()
@@ -1394,6 +1458,42 @@ mod tests {
             assert!(!it.blocks_control, "{}", it.code);
             assert!(!it.recommended_action.is_empty(), "{}", it.code);
         }
+    }
+
+    /// DEC-514: a machine whose firmware or BMC runs the fans is not told to load
+    /// a Super-I/O driver, and a self-built PC still is.
+    #[test]
+    fn missing_fan_controls_get_advice_that_fits_the_machine() {
+        let run = |vendor: &str, smbios_ipmi: bool| {
+            let items = build_readiness(&ReadinessInputs {
+                bmc: crate::hwmon::bmc::BmcFacts {
+                    smbios_ipmi,
+                    ..Default::default()
+                },
+                system_vendor: Some(vendor.into()),
+                ..Default::default()
+            });
+            assert!(get(&items, "no_pwm_controls").blocks_control);
+            items
+        };
+        let custom = run("Gigabyte Technology Co., Ltd.", false);
+        let it = get(&custom, "no_pwm_controls");
+        assert!(it.recommended_action.starts_with("Load the Super-I/O"));
+        assert!(it.reboot_may_be_required);
+
+        let dell = run("Dell Inc.", false);
+        let it = get(&dell, "no_pwm_controls");
+        assert!(it.recommended_action.starts_with("Dell Inc. computers"));
+        assert!(!it.reboot_may_be_required);
+        assert!(!has(&dell, "bmc_present"));
+
+        let server = run("Dell Inc.", true);
+        let it = get(&server, "no_pwm_controls");
+        assert!(it.recommended_action.contains("(BMC)"));
+        let bmc = get(&server, "bmc_present");
+        assert!(bmc.detail.contains("SMBIOS"), "{}", bmc.detail);
+        // No header exists to verify.
+        assert!(!bmc.recommended_action.contains("verification"));
     }
 
     // ── ReadinessRollup / derive_rollup (DEC-206) ──

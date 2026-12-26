@@ -657,12 +657,46 @@ pub fn read_board_info_from(dmi_dir: &Path) -> BoardInfo {
             .map(|s| s.trim().to_string())
             .unwrap_or_default()
     };
+    let system_vendor = read_env_fact(&dmi_dir.join("sys_vendor"));
     BoardInfo {
         vendor: read_field("board_vendor"),
         name: read_field("board_name"),
         bios_version: read_field("bios_version"),
         bios_date: read_env_fact(&dmi_dir.join("bios_date")),
+        system_model: read_system_model(dmi_dir, system_vendor.as_deref()),
+        system_vendor,
     }
+}
+
+/// The system's model name (DEC-514): DMI `product_name`, except on the Lenovo
+/// clients where that is an order code (`30EUS00000`) and `product_version` the
+/// name (`ThinkStation PX`). A ThinkSystem server is the other way round, with a
+/// revision in `product_version`, so the version counts only when it reads as a
+/// Lenovo name. Never `product_serial`, `product_uuid` or an asset tag.
+fn read_system_model(dmi_dir: &Path, system_vendor: Option<&str>) -> Option<String> {
+    let field = |f: &str| read_env_fact(&dmi_dir.join(f));
+    let is_name = |v: &String| {
+        let v = v.to_ascii_lowercase();
+        ["think", "idea", "legion", "lenovo", "yoga"]
+            .iter()
+            .any(|brand| v.starts_with(brand))
+    };
+    if system_vendor.is_some_and(|v| v.eq_ignore_ascii_case("lenovo")) {
+        if let Some(name) = field("product_version").filter(is_name) {
+            return Some(name);
+        }
+    }
+    field("product_name")
+}
+
+/// Whether `system_vendor` is a maker whose desktops, workstations and laptops
+/// usually run their fans from firmware rather than a Super-I/O chip Linux
+/// drives (DEC-514). It picks readiness wording and nothing else.
+pub fn is_firmware_fan_vendor(system_vendor: &str) -> bool {
+    let v = system_vendor.to_ascii_uppercase();
+    ["DELL", "HP", "HPE", "HEWLETT-PACKARD", "LENOVO", "FUJITSU"]
+        .iter()
+        .any(|maker| v.split([' ', ',']).next() == Some(maker))
 }
 
 // ── DMI → expected-chips lookup (DEC-101) ─────────────────────────
@@ -2045,6 +2079,63 @@ mod tests {
         assert_eq!(info.name, "X870E AORUS MASTER");
         assert_eq!(info.bios_version, "F13a");
         assert_eq!(info.bios_date.as_deref(), Some("08/14/2025"));
+        assert_eq!((info.system_vendor, info.system_model), (None, None));
+    }
+
+    /// DEC-514: the model is `product_name`, or `product_version` on a Lenovo;
+    /// no serial number is ever picked up.
+    #[test]
+    fn the_system_model_is_the_name_its_maker_uses() {
+        for (vendor, name, version, expected) in [
+            (
+                "Dell Inc.",
+                "Precision 5820 Tower",
+                "",
+                "Precision 5820 Tower",
+            ),
+            ("LENOVO", "30EUS00000", "ThinkStation PX", "ThinkStation PX"),
+            ("LENOVO", "30EUS00000", "", "30EUS00000"),
+            ("Lenovo", "ThinkSystem SR650", "07", "ThinkSystem SR650"),
+            (
+                "HP",
+                "HP Z8 G4 Workstation",
+                "SBKPF",
+                "HP Z8 G4 Workstation",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            for (file, value) in [
+                ("sys_vendor", vendor),
+                ("product_name", name),
+                ("product_version", version),
+                ("product_serial", "SECRET1"),
+                ("chassis_asset_tag", "SECRET2"),
+            ] {
+                fs::write(tmp.path().join(file), format!("{value}\n")).unwrap();
+            }
+            let info = read_board_info_from(tmp.path());
+            assert_eq!(info.system_vendor.as_deref(), Some(vendor));
+            assert_eq!(info.system_model.as_deref(), Some(expected));
+            let wire = serde_json::to_string(&info).unwrap();
+            assert!(!wire.contains("SECRET"), "{wire}");
+        }
+    }
+
+    #[test]
+    fn firmware_fan_vendors_are_matched_on_the_first_word() {
+        for v in [
+            "Dell Inc.",
+            "HP",
+            "HPE",
+            "Hewlett-Packard",
+            "LENOVO",
+            "FUJITSU",
+        ] {
+            assert!(is_firmware_fan_vendor(v), "{v}");
+        }
+        for v in ["Gigabyte Technology Co., Ltd.", "ASUS", "HPC Systems", ""] {
+            assert!(!is_firmware_fan_vendor(v), "{v}");
+        }
     }
 
     /// DEC-405 (`PTR-f`): the build facts come from `/sys/module` for a LOADED

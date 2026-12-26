@@ -346,6 +346,7 @@ fn compute_hardware_assessment(state: &AppState) -> crate::hwmon::readiness::Har
         pwm_verified,
         pwm_failed,
         bmc,
+        system_vendor: crate::hwmon::chip_db::read_board_info().system_vendor,
         silent_fan_chips,
     };
 
@@ -1491,6 +1492,8 @@ mod tests {
             name: name.to_string(),
             bios_version: String::new(),
             bios_date: None,
+            system_vendor: None,
+            system_model: None,
         }
     }
 

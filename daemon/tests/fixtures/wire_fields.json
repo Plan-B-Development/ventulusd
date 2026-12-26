@@ -601,13 +601,15 @@
       ],
       "fields": [
         "ipmi_interfaces",
-        "aspeed_pci_ids"
+        "aspeed_pci_ids",
+        "smbios_ipmi"
       ],
       "must_be_read": [
         "ipmi_interfaces",
-        "aspeed_pci_ids"
+        "aspeed_pci_ids",
+        "smbios_ipmi"
       ],
-      "note": "DEC-513. What points at a management controller: kernel IPMI interfaces and ASPEED PCI functions. Presence only, never which fans it runs; the object is omitted when neither was found. The readiness items bmc_present / bmc_may_own_fans carry the advice."
+      "note": "DEC-513. What points at a management controller: kernel IPMI interfaces, ASPEED PCI functions and (DEC-514) the firmware's SMBIOS type 38 record. Presence only, never which fans it runs; the object is omitted when nothing was found. The readiness items bmc_present / bmc_may_own_fans carry the advice."
     },
     {
       "daemon": "HwmonChipInfo",
@@ -1316,12 +1318,16 @@
         "vendor",
         "name",
         "bios_version",
-        "bios_date"
+        "bios_date",
+        "system_vendor",
+        "system_model"
       ],
       "must_be_read": [
         "vendor",
         "bios_version",
-        "bios_date"
+        "bios_date",
+        "system_vendor",
+        "system_model"
       ],
       "not_assertable": {
         "name": "the name is too common to prove a read site; it matches unrelated code everywhere (see test_not_assertable_names_are_really_ambiguous)"

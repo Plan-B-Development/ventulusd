@@ -596,6 +596,8 @@ mod tests {
             name: name.to_string(),
             bios_version: String::new(),
             bios_date: None,
+            system_vendor: None,
+            system_model: None,
         }
     }
 

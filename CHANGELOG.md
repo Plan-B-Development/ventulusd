@@ -13,9 +13,17 @@ rename. Version numbers carry on from Control-OFC.
   temperatures, so a fan driver that hangs cannot delay thermal protection, and nothing that
   controls a fan reads them. New capability `control.monitor_fans`. Fans of `asus_wmi_sensors`
   are left out, because frequent reads can stop fans on some of those boards.
+- **The computer's maker and model** as `board.system_vendor` and `board.system_model` on
+  `GET /diagnostics/hardware`. Serial numbers, service tags and asset tags are never published.
+- **A management controller is also found from the firmware's IPMI record** (SMBIOS type 38),
+  published as `bmc.smbios_ipmi`. That needs no kernel module and covers controllers that are
+  not ASPEED parts, such as Dell iDRAC and HPE iLO, where the firmware declares them.
 
 ### Fixed
 
+- **A Dell, HP, Lenovo or Fujitsu computer, or one with a management controller, is no longer
+  told to load `it87` or `nct6775`** when no fan controls are found. The check now says the
+  firmware or the controller usually runs the fans there.
 - **An `nct7904` server fan controller no longer shows the wrong fan's speed.** The chip
   has more speed inputs than fan outputs, but the daemon paired them by number and fed the
   result to the pump stall response. Its headers now carry no speed (`rpm_available` is

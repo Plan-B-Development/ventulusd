@@ -18,6 +18,11 @@
 //! - An ASPEED PCI device (vendor `1a03`): the bridge and graphics functions of
 //!   the AST2400/2500/2600 parts most BMCs are built on. Present with no driver
 //!   loaded, but it shows the part, not that its firmware manages fans.
+//! - An SMBIOS "IPMI Device Information" record (type 38): the firmware says a BMC
+//!   answers at an address (DEC-514). Needs no module and finds BMCs that are not
+//!   ASPEED parts (Dell iDRAC, HPE iLO). Some boards sold with and without a BMC
+//!   may carry it either way. Only this record is looked at: the table also holds
+//!   serial numbers and service tags, which the daemon neither keeps nor publishes.
 
 use std::path::Path;
 
@@ -36,6 +41,8 @@ pub struct BmcFacts {
     pub ipmi_interfaces: Vec<String>,
     /// `vendor:device` of each distinct ASPEED PCI function, e.g. `"1a03:2000"`.
     pub aspeed_pci_ids: Vec<String>,
+    /// The firmware's SMBIOS table declares an IPMI interface.
+    pub smbios_ipmi: bool,
 }
 
 impl BmcFacts {
@@ -49,13 +56,62 @@ impl BmcFacts {
         Self {
             ipmi_interfaces: read_ipmi_interfaces(&sys.join("class/ipmi")),
             aspeed_pci_ids: read_aspeed_pci_ids(&sys.join("bus/pci/devices")),
+            smbios_ipmi: read_smbios_table(&sys.join("firmware/dmi/tables/DMI"))
+                .is_some_and(|t| smbios_declares_ipmi(&t)),
         }
     }
 
     /// Whether anything points at a BMC.
     pub fn is_present(&self) -> bool {
-        !self.ipmi_interfaces.is_empty() || !self.aspeed_pci_ids.is_empty()
+        !self.ipmi_interfaces.is_empty() || !self.aspeed_pci_ids.is_empty() || self.smbios_ipmi
     }
+}
+
+/// The most of an SMBIOS table that is read. Real ones are a few kilobytes; a
+/// server with every memory slot described stays far below this.
+const SMBIOS_TABLE_MAX_BYTES: u64 = 1024 * 1024;
+
+fn read_smbios_table(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut table = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(SMBIOS_TABLE_MAX_BYTES)
+        .read_to_end(&mut table)
+        .ok()?;
+    Some(table)
+}
+
+/// Whether an SMBIOS structure table holds a usable type 38 record.
+///
+/// The kernel's own test (`dmi_decode_ipmi`): at least 0x10 bytes, and a base
+/// address that is not zero, which firmware writes for "no interface". Anything
+/// malformed ends the walk.
+fn smbios_declares_ipmi(table: &[u8]) -> bool {
+    const IPMI_DEVICE: u8 = 38;
+    const END_OF_TABLE: u8 = 127;
+    let mut rest = table;
+    // Each structure is a header (type, length, handle), the rest of `length`
+    // bytes, then its strings, closed by two zero bytes.
+    while let [kind, length, ..] = *rest {
+        let length = usize::from(length);
+        if kind == END_OF_TABLE || length < 4 || length > rest.len() {
+            return false;
+        }
+        let (record, strings) = rest.split_at(length);
+        if kind == IPMI_DEVICE
+            && record
+                .get(8..16)
+                .is_some_and(|address| address.iter().any(|b| *b != 0))
+        {
+            return true;
+        }
+        let Some(end) = strings.windows(2).position(|w| w == [0, 0]) else {
+            return false;
+        };
+        rest = &strings[end + 2..];
+    }
+    false
 }
 
 fn read_ipmi_interfaces(class_dir: &Path) -> Vec<String> {
@@ -96,7 +152,8 @@ fn read_aspeed_pci_ids(pci_root: &Path) -> Vec<String> {
 
 /// The facts, and the chips among `headers` whose fans all read 0 RPM
 /// ([`chips_with_silent_fans`]). Without a BMC the fan files are not read at
-/// all, so an ordinary machine pays for two directory listings and no chip I/O.
+/// all, so an ordinary machine pays for two directory listings, one read of the
+/// SMBIOS table and no chip I/O.
 pub fn assess(sys: &Path, headers: &[PwmHeaderDescriptor]) -> (BmcFacts, Vec<String>) {
     let facts = BmcFacts::read_from(sys);
     if !facts.is_present() {
@@ -228,6 +285,61 @@ mod tests {
             .iter()
             .map(|c| (c.to_string(), "nodev".to_string()))
             .collect()
+    }
+
+    /// One SMBIOS structure: `body` follows the 4-byte header.
+    fn smbios(kind: u8, body: &[u8], strings: &[u8]) -> Vec<u8> {
+        let mut s = vec![kind, 4 + body.len() as u8, 0, 0];
+        s.extend(body);
+        s.extend(if strings.is_empty() {
+            &[0][..]
+        } else {
+            strings
+        });
+        s.push(0);
+        s
+    }
+
+    /// A type 38 body: KCS, IPMI 2.0, slave 0x20, then the base address.
+    fn ipmi_body(address: u64) -> Vec<u8> {
+        let mut b = vec![1, 0x20, 0x20, 0xff];
+        b.extend(address.to_le_bytes());
+        b.extend([0, 0]);
+        b
+    }
+
+    #[test]
+    fn an_smbios_ipmi_record_points_at_a_bmc() {
+        let system = smbios(1, &[1, 2, 0, 3], b"Dell Inc.\0PowerEdge\0SERIAL38\0");
+        let end = smbios(127, &[], b"");
+        let ipmi = |a| smbios(38, &ipmi_body(a), b"");
+        let table = |parts: &[&[u8]]| parts.concat();
+        let cases: &[(&str, Vec<u8>, bool)] = &[
+            ("declared", table(&[&system, &ipmi(0xca3), &end]), true),
+            ("no address", table(&[&system, &ipmi(0), &end]), false),
+            ("no record", table(&[&system, &end]), false),
+            ("past the end", table(&[&system, &end, &ipmi(0xca3)]), false),
+            (
+                "too short",
+                table(&[&smbios(38, &[1, 2, 3], b""), &end]),
+                false,
+            ),
+            ("cut off", ipmi(0xca3)[..12].to_vec(), false),
+            ("length below a header", vec![38, 0, 0, 0, 0, 0], false),
+            ("no string end", vec![1, 4, 0, 0, b'x'], false),
+            ("empty", vec![], false),
+        ];
+        for (name, bytes, expected) in cases {
+            assert_eq!(smbios_declares_ipmi(bytes), *expected, "{name}");
+            // And through the file the kernel publishes.
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("firmware/dmi/tables");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("DMI"), bytes).unwrap();
+            let facts = BmcFacts::read_from(tmp.path());
+            assert_eq!(facts.smbios_ipmi, *expected, "{name}");
+            assert_eq!(facts.is_present(), *expected, "{name}");
+        }
     }
 
     #[test]
