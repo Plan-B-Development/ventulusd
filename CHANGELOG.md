@@ -5,6 +5,11 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+## [5.8.0] — 2026-12-26
+
+Pairs with `ventulus` >= v2.23.0; ventulus 6.3.0 is the matching GUI release, and shows the
+management-controller notice and the workstation-board advice on the Hardware page.
+
 ### Added
 
 - **The daemon notices a management controller (BMC).** On server and some workstation
