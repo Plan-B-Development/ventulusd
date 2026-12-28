@@ -383,6 +383,80 @@ quietly stop. The unit file's own comments
   channel whose speed was already unknown before the loss stays unknown: a stop
   leaves it at 100 %, and the fallback gives it 40 %.
 
+### Running under another service manager
+
+The packaged systemd unit is the only supported way to run the daemon. This
+section is for anyone adapting it to a different service manager. It is
+**untested**: it comes from the unit file and the daemon's code, not from a
+working setup. Much of what keeps fans safe when the daemon fails is done by the
+service manager, so each requirement below matters.
+
+**Before the first start**
+
+- **Run it as root**, with `HOME=/root`, which the default profile folders depend
+  on. Without root it exits with status 1; `--allow-non-root` is for development.
+- **Load the fan drivers first.** The daemon finds fan headers when it starts, so a
+  driver loaded later needs a daemon restart.
+- **Create `/run/ventulus`**, owned by root with mode `0755`. If other users can
+  write to the directory that holds the socket, the daemon refuses to start. Keep
+  this directory across restarts, because it holds the hand-back records: what each
+  fan header was doing before the daemon took it. Empty it at every boot, because
+  the records name `hwmonN` paths, which can change. If you keep the records
+  somewhere else, set `RUNTIME_DIRECTORY` to that path for both the daemon and
+  `ventulus-restore-auto`; the socket has its own setting, `[ipc] socket_path`.
+- **Make `/var/lib/ventulus` permanent**, owned by root with mode `0700`. It holds the
+  settings, including which headers are pumps, and the lock that stops a second
+  daemon. Losing it loses the pump speed minimum on a header with no pump label.
+
+**Stopping and restarting**
+
+- **Stop it with `SIGTERM`, and wait at least 40 s before `SIGKILL`.** The worst case
+  is about 35 s.
+- **After every exit, run `ventulus-restore-auto` as root**, whatever ended the
+  daemon. After a crash or a `SIGKILL`, this is what gives the motherboard and GPU
+  fans back. It cannot reach OpenFAN channels, which keep their last speed.
+- **Let it finish before you start the daemon again.** A new daemon replaces the
+  old records as it starts. If it gets there first, it finds the headers in manual
+  mode, takes that for their original state, and never gives them back to the BIOS.
+  If it starts while the script is still working, it may keep no records at all,
+  and a later crash then has nothing to give back from.
+- **Pass on how the daemon ended**: when it exited by itself, set `EXIT_CODE=exited`
+  and `EXIT_STATUS` to its exit status for `ventulus-restore-auto`. Status 75 means
+  another daemon is already running, and the script then leaves that daemon's fans
+  alone. Install `flock` as well: the script uses it as a second check for a running
+  daemon.
+- **Restart after any crash or non-zero exit, 75 included, and never give up.** The
+  unit waits 3 s at first and works up to 60 s between attempts.
+
+**The watchdog**
+
+Without one, nothing notices a control loop that has hung: the fans hold their last
+speed and **the thermal emergency cannot act**. The daemon supports systemd's
+notification protocol, `sd_notify(3)`. To use it, a service manager must:
+
+- set `NOTIFY_SOCKET`, and `WATCHDOG_USEC` to the time limit in microseconds (the unit
+  uses 15 s);
+- treat a limit's worth of time without `WATCHDOG=1` as a hang: send `SIGTERM`, then
+  `SIGKILL` after 10 s, run `ventulus-restore-auto`, and restart the daemon **even if
+  it exited with status 0**, which a clean stop does;
+- apply a new `WATCHDOG_USEC=` value when the daemon sends one. It sends 0 as it stops,
+  to switch the watchdog off;
+- allow for system sleep. The packaged sleep hook asks `systemctl` for the daemon's
+  process, so it does nothing without systemd. Send the daemon `SIGUSR1` before a
+  sleep and `SIGUSR2` after it, but only when its process ID is the one in
+  `/run/ventulus/sleep-hook.pid`: a process that is not ready for `SIGUSR1` is
+  killed by it.
+
+**What else the unit provides**
+
+- **Logs** go to standard error, which systemd sends to the journal.
+- **Reloading** is a `SIGHUP`.
+- **Protection from the out-of-memory killer** is the unit's `OOMScoreAdjust=-900`. The
+  equivalent is writing `-900` to `/proc/<pid>/oom_score_adj`.
+- **The sandbox** is all in the unit: the read-only file system, the reduced
+  privileges and the lack of network access. Without it the daemon runs as
+  unrestricted root.
+
 ## The system tray
 
 The package installs a second program, `ventulus-tray`, alongside the daemon.
