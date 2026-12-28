@@ -5,12 +5,21 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+## [5.9.1] — 2026-12-28
+
+Pairs with `ventulus` >= v2.23.0; ventulus 6.4.1 is the matching GUI release.
+
 ### Fixed
 
 - **`runtime.toml` is no longer rewritten every 5 minutes while the GUI is open.** The GUI
   registers its profile folder again at that interval, and the daemon saved the file and logged it
   each time although nothing had changed. A repeat now writes nothing, unless the file has been
   deleted or has lost the list; then it is saved again, header roles included.
+
+### Documentation
+
+- **What another service manager must do to run the daemon.** The User Guide lists what the systemd
+  unit provides, for anyone adapting it. That setup is untested and not supported.
 
 ## [5.9.0] — 2026-12-26
 
