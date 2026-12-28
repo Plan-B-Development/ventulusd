@@ -240,6 +240,10 @@ pub(crate) fn merge_search_dirs(
 /// left untouched and the handler returns 503 `persistence_failed` so the GUI
 /// can retry or surface the error to the user. See ADR-002 for the rationale
 /// behind the two-file config split.
+///
+/// An edit that changes nothing gets the same reply and writes nothing, provided
+/// runtime.toml already holds the list. If it does not (the file was deleted, or
+/// was unreadable and has just been replaced), the save goes ahead.
 pub async fn update_profile_search_dirs_handler(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<UdsConnectInfo>,
@@ -385,6 +389,14 @@ pub async fn update_profile_search_dirs_handler(
             return error_response(StatusCode::BAD_REQUEST, &ErrorEnvelope::validation(msg));
         }
     };
+    // Nothing to change, so nothing to write: a GUI registers its directory again
+    // every few minutes. [SAFETY] The file must already hold the list too, not
+    // only memory. When `runtime.toml` has been deleted, `runtime` carries the
+    // live header roles but nothing on disk does, and this save puts them back; a
+    // restart without them would lose an unlabelled pump's floor.
+    if merged == current && runtime.profile_search_dirs() == Some(merged.as_slice()) {
+        return search_dirs_reply(&merged);
+    }
     runtime.set_profile_search_dirs(merged.clone());
     // DEC-252/255: fsync off the async worker threads the engine shares.
     let runtime_owned = runtime.clone();
@@ -406,12 +418,17 @@ pub async fn update_profile_search_dirs_handler(
 
     log::info!("Profile search dirs updated: {:?}", merged);
 
+    search_dirs_reply(&merged)
+}
+
+/// The reply to an accepted search-path edit, whether or not it changed anything.
+fn search_dirs_reply(dirs: &[String]) -> (StatusCode, Json<serde_json::Value>) {
     (
         StatusCode::OK,
         Json(serde_json::json!({
             "api_version": API_VERSION,
             "updated": true,
-            "search_dirs": merged,
+            "search_dirs": dirs,
         })),
     )
 }

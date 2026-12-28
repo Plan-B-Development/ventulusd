@@ -5,6 +5,13 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`runtime.toml` is no longer rewritten every 5 minutes while the GUI is open.** The GUI
+  registers its profile folder again at that interval, and the daemon saved the file and logged it
+  each time although nothing had changed. A repeat now writes nothing, unless the file has been
+  deleted or has lost the list; then it is saved again, header roles included.
+
 ## [5.9.0] — 2026-12-26
 
 Pairs with `ventulus` >= v2.23.0; ventulus 6.4.0 is the matching GUI release, and shows the

@@ -2721,6 +2721,97 @@ async fn concurrent_search_dir_edits_are_not_lost() {
     drop(tmp);
 }
 
+#[tokio::test]
+async fn a_search_dir_edit_that_changes_nothing_does_not_rewrite_the_file() {
+    // The GUI registers its profile directory again on every capability refresh
+    // (every 5 minutes) and on every reconnect. Each repeat used to rewrite and
+    // fsync an identical `runtime.toml`.
+    //
+    // A comment appended to the file is the evidence: any save replaces the whole
+    // file, so it survives only if nothing was written.
+    const MARKER: &str = "# still the same file";
+    let (state, tmp) = config_test_state("");
+    let rc = state.runtime_config_path.clone();
+    let (path, shutdown, _dir) = start_test_server(state).await;
+    let (_ka, a) = addable_dir();
+    let (_kb, b) = addable_dir();
+
+    let route = "/config/profile-search-dirs";
+    let add_a = serde_json::json!({"add": [a]});
+    let (status, first) = uds_post(&path, route, &add_a).await;
+    assert_eq!(status, 200, "{first}");
+
+    let mut contents = std::fs::read_to_string(&rc).unwrap();
+    assert!(contents.contains(a.as_str()), "{contents}");
+    contents.push_str(MARKER);
+    std::fs::write(&rc, &contents).unwrap();
+
+    let (status, again) = uds_post(&path, route, &add_a).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again, first, "the reply to a repeat must not change");
+    assert_eq!(
+        std::fs::read_to_string(&rc).unwrap(),
+        contents,
+        "an edit that changed nothing rewrote runtime.toml"
+    );
+
+    // The other branch: an edit that does change the list is still saved.
+    let (status, json) = uds_post(&path, route, &serde_json::json!({"add": [b]})).await;
+    assert_eq!(status, 200, "{json}");
+    let written = std::fs::read_to_string(&rc).unwrap();
+    assert!(
+        written.contains(a.as_str()) && written.contains(b.as_str()),
+        "{written}"
+    );
+    assert!(!written.contains(MARKER), "{written}");
+
+    let _ = shutdown.send(());
+    let _ = std::fs::remove_file(&path);
+    drop(tmp);
+}
+
+#[tokio::test]
+async fn a_repeated_search_dir_edit_restores_a_deleted_runtime_config() {
+    // [SAFETY] Why the skip above compares with the file and not only with
+    // memory. If `runtime.toml` is deleted under a running daemon, the live
+    // header roles exist nowhere on disk, and a restart would come up without
+    // them: on a header with no label, a `pump` role is the only evidence for its
+    // 30% floor. The GUI's repeated registration is what puts the file back, so a
+    // repeat that matches memory alone must still save.
+    let (state, tmp) = config_test_state_with_hwmon();
+    let rc = state.runtime_config_path.clone();
+    let (path, shutdown, _dir) = start_test_server(state).await;
+    let (_ka, a) = addable_dir();
+
+    let (status, json) = uds_post(
+        &path,
+        "/config/header-role",
+        &serde_json::json!({"header_id": "h1", "role": "pump"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{json}");
+    let route = "/config/profile-search-dirs";
+    let add_a = serde_json::json!({"add": [a]});
+    let (status, json) = uds_post(&path, route, &add_a).await;
+    assert_eq!(status, 200, "{json}");
+
+    std::fs::remove_file(&rc).unwrap();
+
+    let (status, json) = uds_post(&path, route, &add_a).await;
+    assert_eq!(status, 200, "{json}");
+    let written = std::fs::read_to_string(&rc)
+        .expect("a repeat must put a deleted runtime.toml back, not skip the save");
+    assert!(
+        written.contains("[hardware.header_roles]") && written.contains(r#"h1 = "pump""#),
+        "the live pump role was not restored. File was:\n{written}"
+    );
+    assert!(written.contains(a.as_str()), "{written}");
+
+    let _ = shutdown.send(());
+    let _ = std::fs::remove_file(&path);
+    drop(tmp);
+}
+
 // Holding the guard across the barrier's `await` is the POINT of this test — it is
 // standing in for a sysfs write wedged in the kernel, which is precisely what
 // `await_holding_lock` exists to warn about in production. Suppressed here rather
