@@ -5,6 +5,11 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+## [5.10.0] — 2026-12-29
+
+Pairs with `ventulus` >= v2.23.0; ventulus 6.5.0 is the matching GUI release, and shows the new
+warnings.
+
 ### Added
 
 - **`undetected_gpus` on `/status`, and a journal warning,** for a graphics card whose driver has been
