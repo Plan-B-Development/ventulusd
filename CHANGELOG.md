@@ -25,6 +25,12 @@ rename. Version numbers carry on from Control-OFC.
 - **An AMD card seen while its driver was still starting is no longer left read-only.** The driver
   publishes a card's fan curve slightly after the card itself.
 
+### Security
+
+- **Another program can no longer cut the tray off from the desktop bus.** One message with an unknown
+  header field made the tray's D-Bus library stop reading its connection, so the tray could stop
+  answering (RUSTSEC-2026-0724, `zbus` 5.19.0 → 5.19.1). The daemon does not use that library.
+
 ## [5.9.1] — 2026-12-28
 
 Pairs with `ventulus` >= v2.23.0; ventulus 6.4.1 is the matching GUI release.
