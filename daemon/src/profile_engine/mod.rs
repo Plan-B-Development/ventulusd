@@ -270,6 +270,7 @@ impl ProfileEngineState {
                         control_id: control.id.clone(),
                         control_name: control.name.clone(),
                         reason: SkipReason::BackendUnavailable,
+                        missing_sensors: Vec::new(),
                     });
                     // 277-k invariant, documented in `docs/08`: "a control is
                     // absent from `control_outputs` whenever the engine did not
@@ -674,6 +675,12 @@ pub fn evaluate_profile_with_overrides(
                     control_id: control.id.clone(),
                     control_name: control.name.clone(),
                     reason,
+                    missing_sensors: curve_eval::missing_sensors(
+                        &control.curve_id,
+                        profile,
+                        sensors,
+                        &engine_state.quarantined_sensor_ids,
+                    ),
                 });
                 continue;
             }
@@ -1265,7 +1272,9 @@ pub async fn profile_engine_loop(
         parking_lot::RwLock<Option<Arc<Mutex<crate::serial::controller::FanController>>>>,
     >,
     hwmon_controller: Option<Arc<Mutex<crate::hwmon::pwm_control::HwmonPwmController>>>,
-    gpu_infos: Vec<crate::hwmon::gpu_detect::AmdGpuInfo>,
+    // DEC-515: shared, not a value, for the reason `fan_controller` is: a card
+    // whose driver came up after boot must reach the sole PWM writer.
+    gpus: Arc<crate::hwmon::gpu_inventory::GpuInventory>,
     safety: Arc<Mutex<crate::safety::ThermalSafetyRule>>,
     override_table: Arc<Mutex<crate::control_override::OverrideTable>>,
     // DEC-311: the same handle `AppState` holds, so an assignment made through
@@ -1292,7 +1301,7 @@ pub async fn profile_engine_loop(
         .read()
         .clone()
         .map(|ctrl| OpenFanBackend::new(ctrl, cache.clone()));
-    let mut gpu_be = GpuBackend::new(cache.clone(), Arc::new(gpu_infos));
+    let mut gpu_be = GpuBackend::new(cache.clone(), gpus);
     // `and_then`, not `map` (`OFN-ah`, DEC-376): `HwmonBackend::new` returns
     // `None` on a board whose every `pwmN` is read-only. Everything downstream
     // reads `hwmon_be.is_some()` as "this daemon can write hwmon" — the thermal
@@ -1374,6 +1383,10 @@ pub async fn profile_engine_loop(
                 openfan_be = Some(OpenFanBackend::new(ctrl, cache.clone()));
             }
         }
+
+        // DEC-515: and a graphics card found after boot, or one whose fan curve
+        // appeared after the card did.
+        gpu_be.refresh_cards();
 
         // Evaluate thermal safety against the hottest CpuTemp sensor — the
         // max across ALL CpuTemp sensors (AMD Tctl, Intel Package id, etc.)
@@ -1673,11 +1686,23 @@ pub async fn profile_engine_loop(
         // is what the `since` stamps were always supposed to mean.
         for event in engine_state.commit_skips(std::time::Instant::now()) {
             match event {
-                SkipEvent::Skipped { id, name, reason } => log::warn!(
-                    "Control '{name}' ({id}) is NOT being commanded: {} — its fans hold \
-                     their last speed until this resolves",
-                    reason.describe()
-                ),
+                SkipEvent::Skipped {
+                    id,
+                    name,
+                    reason,
+                    missing_sensors,
+                } => {
+                    let missing = if missing_sensors.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (missing: {})", missing_sensors.join(", "))
+                    };
+                    log::warn!(
+                        "Control '{name}' ({id}) is NOT being commanded: {}{missing} — its \
+                         fans hold their last speed until this resolves",
+                        reason.describe()
+                    )
+                }
                 SkipEvent::Resumed { id, name } => {
                     log::info!("Control '{name}' ({id}) is being commanded again")
                 }
@@ -2740,6 +2765,7 @@ mod tests {
                 control_id: "ctl".into(),
                 control_name: "ctl".into(),
                 reason: SkipReason::MixUnresolvable,
+                missing_sensors: Vec::new(),
             }],
             "the skip must be recorded WITH a reason — an empty list here is the \
              defect this row describes: the fan stops and nothing says why"
@@ -2898,6 +2924,42 @@ mod tests {
         assert_eq!(skipped[0].reason, SkipReason::SensorUnavailable);
     }
 
+    /// DEC-515: a skip names the sensors that are missing — the unread ones only,
+    /// through a Mix, and none for a Sync or a missing curve.
+    #[test]
+    fn a_skip_names_the_sensors_that_have_no_reading() {
+        let mut mix = linear_curve("mix", "");
+        mix.curve_type = "mix".into();
+        mix.mix_function = Some("subtract".into());
+        // `mix` naming itself must not loop.
+        mix.mix_curve_ids = ["gone", "also_gone", "live", "mix"]
+            .map(String::from)
+            .to_vec();
+        let mut sync = linear_curve("sync", "ghost");
+        sync.curve_type = "sync".into();
+        let mut profile = single_control_profile(
+            deliverable_control("ctl", "mix"),
+            vec![
+                mix,
+                sync,
+                linear_curve("gone", "ghost_b"),
+                linear_curve("also_gone", "ghost_a"),
+                linear_curve("live", "cpu"),
+            ],
+        );
+        let cache = make_cache_with_sensor("cpu", 50.0);
+        let mut missing_for = |curve: &str| {
+            profile.controls[0].curve_id = curve.into();
+            let mut state = ProfileEngineState::new();
+            evaluate_profile(&profile, &cache.sensors_snapshot(), &mut state);
+            state.skipped_this_tick[0].missing_sensors.clone()
+        };
+        assert_eq!(missing_for("mix"), ["ghost_a", "ghost_b"]);
+        assert_eq!(missing_for("gone"), ["ghost_b"]);
+        assert!(missing_for("sync").is_empty());
+        assert!(missing_for("no_such_curve").is_empty());
+    }
+
     #[test]
     fn a_control_whose_sensor_is_absent_is_recorded_as_sensor_unavailable() {
         let profile = DaemonProfile {
@@ -3003,6 +3065,7 @@ mod tests {
             control_id: "stale".into(),
             control_name: "Stale".into(),
             reason: SkipReason::MixUnresolvable,
+            missing_sensors: Vec::new(),
             since: Instant::now(),
         }]);
         assert!(
@@ -3037,6 +3100,7 @@ mod tests {
             control_id: "stale".into(),
             control_name: "Stale".into(),
             reason: SkipReason::CurveNotFound,
+            missing_sensors: Vec::new(),
             since: Instant::now(),
         }]);
 
@@ -3115,6 +3179,7 @@ mod tests {
             control_id: "stale".into(),
             control_name: "Stale".into(),
             reason: SkipReason::MixUnresolvable,
+            missing_sensors: Vec::new(),
             since: Instant::now(),
         }]);
 
@@ -3135,6 +3200,7 @@ mod tests {
                 control_id: "ctl".into(),
                 control_name: "Ctl".into(),
                 reason: SkipReason::SyncUnresolvable,
+                missing_sensors: Vec::new(),
                 since: Instant::now(),
             }]);
             assert!(
@@ -3769,7 +3835,7 @@ mod tests {
             Arc::new(Mutex::new(profile)),
             Arc::new(parking_lot::RwLock::new(None)),
             None,
-            gpu_infos,
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(gpu_infos),
             Arc::new(Mutex::new(crate::safety::ThermalSafetyRule::new())),
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -5728,7 +5794,7 @@ mod tests {
             profile,
             Arc::new(parking_lot::RwLock::new(None)),
             None,
-            Vec::new(),
+            Default::default(),
             safety,
             overrides,
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -6790,7 +6856,7 @@ mod tests {
                 fan_ctrl,
             ))))),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -6880,8 +6946,8 @@ mod tests {
             cache,
             profile_arc,
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
-            None,   // no hwmon
-            vec![], // no GPU
+            None,               // no hwmon
+            Default::default(), // no GPU
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -6931,7 +6997,7 @@ mod tests {
             profile_arc,
             slot.clone(),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -6996,7 +7062,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -7046,7 +7112,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -7088,7 +7154,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -7260,7 +7326,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -7317,7 +7383,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -7362,7 +7428,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -7428,7 +7494,7 @@ mod tests {
             profile_arc.clone(),
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -7521,7 +7587,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(None)), // no openfan
             None,                                     // no hwmon
-            vec![gpu],
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -7562,7 +7628,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(None)),
             None,
-            vec![gpu],
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -7631,7 +7697,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
             None,
-            vec![gpu],
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -7717,7 +7783,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(None)), // no openfan
             None,                                     // no hwmon
-            vec![gpu],
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -7902,7 +7968,7 @@ mod tests {
                 fan_ctrl,
             ))))),
             Some(Arc::new(Mutex::new(ctrl))),
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -8012,7 +8078,7 @@ mod tests {
             Arc::new(Mutex::new(Some(profile))),
             Arc::new(parking_lot::RwLock::new(None)), // no OpenFan — isolates the hwmon leg
             Some(Arc::new(Mutex::new(ctrl))),
-            gpu_infos,
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(gpu_infos),
             Arc::new(Mutex::new(crate::safety::ThermalSafetyRule::new())),
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -8340,7 +8406,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(None)), // no OpenFan — isolates the hwmon leg
             hwmon_ctrl,
-            vec![], // no GPU
+            Default::default(), // no GPU
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -8456,7 +8522,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(None)),
             Some(Arc::new(Mutex::new(ctrl))),
-            vec![],
+            Default::default(),
             Arc::new(Mutex::new(crate::safety::ThermalSafetyRule::new())),
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -8854,13 +8920,25 @@ mod tests {
         tokio::task::JoinHandle<()>,
         tokio::sync::watch::Sender<bool>,
     ) {
+        let inventory = crate::hwmon::gpu_inventory::GpuInventory::with_amd(gpus);
+        spawn_gpu_engine_on(cache, profile_arc, inventory)
+    }
+
+    fn spawn_gpu_engine_on(
+        cache: Arc<StateCache>,
+        profile_arc: Arc<Mutex<Option<DaemonProfile>>>,
+        inventory: Arc<crate::hwmon::gpu_inventory::GpuInventory>,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let handle = tokio::spawn(profile_engine_loop(
             cache,
             profile_arc,
             Arc::new(parking_lot::RwLock::new(None)),
             None,
-            gpus,
+            inventory,
             Arc::new(Mutex::new(crate::safety::ThermalSafetyRule::new())),
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -8886,6 +8964,48 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         ready()
+    }
+
+    /// [SAFETY] DEC-515: a card found after the engine started is driven, leaves
+    /// the skip list, and is named in the crash record before it is written, so
+    /// a kill gives it back like any other card.
+    #[tokio::test]
+    async fn a_gpu_found_after_startup_is_driven_and_recorded() {
+        let (dir_x, dir_y) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let cache = make_cache_with_sensor("cpu", 50.0);
+        let record = dir_y.path().join("record");
+        cache.gpu_handback().set_record_path(record.clone());
+        let inventory = Arc::new(crate::hwmon::gpu_inventory::GpuInventory::default());
+        let profile_arc = Arc::new(Mutex::new(Some(gpu_profile_naming(&[GPU_X]))));
+        let (handle, shutdown_tx) =
+            spawn_gpu_engine_on(cache.clone(), profile_arc, inventory.clone());
+        let listed = || !cache.snapshot().skipped_controls.is_empty();
+        assert!(
+            run_gpu_engine_until(&cache, 50.0, 6000, listed).await,
+            "precondition: without the card the control has nothing to command"
+        );
+        assert!(!cache.gpu_handback().is_taken(GPU_X));
+
+        let mut cards = two_fake_gpus(&dir_x, &dir_y);
+        cards.retain(|g| GPU_X.ends_with(&g.pci_bdf));
+        let curve = cards[0].fan_curve_path.clone().unwrap();
+        assert!(inventory.adopt(crate::hwmon::gpu_inventory::GpuScan {
+            amd: cards,
+            ..Default::default()
+        }));
+        let driven = run_gpu_engine_until(&cache, 50.0, 4000, || {
+            cache.gpu_handback().is_taken(GPU_X) && cache.snapshot().skipped_controls.is_empty()
+        })
+        .await;
+        stop(handle, shutdown_tx).await;
+
+        assert!(driven, "the engine must take up a card found later");
+        assert!(!std::fs::read_to_string(&curve).unwrap().is_empty());
+        let recorded = std::fs::read_to_string(&record).unwrap();
+        assert!(
+            recorded.contains(&curve.display().to_string()),
+            "the crash record must name the late card: {recorded}"
+        );
     }
 
     /// DEC-448: deactivating the profile gives its GPU back to firmware auto.
@@ -9157,7 +9277,7 @@ mod tests {
             Arc::new(Mutex::new(None)),
             Arc::new(parking_lot::RwLock::new(Some(fan_ctrl))),
             Some(Arc::new(Mutex::new(hwmon))),
-            vec![],
+            Default::default(),
             Arc::new(Mutex::new(crate::safety::ThermalSafetyRule::new())),
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -9228,8 +9348,8 @@ mod tests {
             cache.clone(),
             profile_arc,
             Arc::new(parking_lot::RwLock::new(None)), // no OpenFan
-            None,   // no hwmon — the cache write precedes any backend use
-            vec![], // no GPU
+            None,               // no hwmon — the cache write precedes any backend use
+            Default::default(), // no GPU
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -9308,7 +9428,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -9408,7 +9528,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -9490,7 +9610,7 @@ mod tests {
                 fan_ctrl,
             ))))),
             None,
-            vec![],
+            Default::default(),
             Arc::new(Mutex::new(crate::safety::ThermalSafetyRule::new())),
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -9609,7 +9729,7 @@ mod tests {
                 fan_ctrl,
             ))))),
             None,
-            vec![],
+            Default::default(),
             Arc::new(Mutex::new(crate::safety::ThermalSafetyRule::new())),
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -9718,7 +9838,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -10231,7 +10351,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(None)), // no fan controller
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -10277,7 +10397,7 @@ mod tests {
             Arc::new(Mutex::new(None::<DaemonProfile>)),
             Arc::new(parking_lot::RwLock::new(None)),
             None,
-            vec![],
+            Default::default(),
             Arc::new(Mutex::new(crate::safety::ThermalSafetyRule::new())),
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -10325,7 +10445,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(None)),
             None,
-            vec![],
+            Default::default(),
             safety,
             Arc::new(Mutex::new(crate::control_override::OverrideTable::new())),
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),
@@ -11212,7 +11332,7 @@ mod tests {
             profile_arc,
             Arc::new(parking_lot::RwLock::new(fan_ctrl)),
             None,
-            vec![],
+            Default::default(),
             safety,
             overrides,
             Arc::new(parking_lot::RwLock::new(Arc::new(HashMap::new()))),

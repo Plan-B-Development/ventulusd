@@ -129,7 +129,9 @@ fn hwmon_control_error_response(err: HwmonControlError) -> (StatusCode, Json<ser
 /// this is how newly loaded sensor chips appear without a daemon restart.
 /// Does not replace the running PWM controller — header discovery results
 /// are returned for the GUI to refresh its view; a daemon restart is needed
-/// to pick up truly new PWM-control hardware.
+/// to pick up truly new PWM-control hardware. A graphics card is the exception:
+/// the GPU watch is asked to look at once, and the engine takes up what it finds
+/// (DEC-515).
 pub async fn hwmon_rescan_handler(
     State(state): State<Arc<AppState>>,
 ) -> (StatusCode, Json<serde_json::Value>) {
@@ -142,6 +144,8 @@ pub async fn hwmon_rescan_handler(
         .sensor_rescan_requested
         .store(true, std::sync::atomic::Ordering::SeqCst);
     state.cache.request_monitor_fan_rescan();
+    // DEC-515: a card found by this scan does not need a daemon restart.
+    state.gpus.request_scan();
 
     // DEC-207: a rescan is a discovery-changing event — proactively refresh the
     // shared hardware assessment (and the mirrored Dashboard rollup) once the poll
@@ -3896,9 +3900,7 @@ pub(crate) mod tests {
             last_openfan_rescan: Arc::new(parking_lot::Mutex::new(None)),
             adopted_poll_tasks: Arc::new(parking_lot::Mutex::new(Default::default())),
             openfan_maintenance: Default::default(),
-            amd_gpus: Vec::new(),
-            intel_gpus: Vec::new(),
-            nvidia_gpus: Vec::new(),
+            gpus: Default::default(),
             profile_search_dirs: parking_lot::RwLock::new(Vec::new()),
             config_path: String::new(),
             runtime_config_path: tmp

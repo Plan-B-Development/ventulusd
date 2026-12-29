@@ -5,6 +5,26 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+### Added
+
+- **`undetected_gpus` on `/status`, and a journal warning,** for a graphics card whose driver has been
+  loaded for 30 seconds without the daemon detecting it.
+- **`missing_sensors` on each `skipped_controls` entry,** and in its journal line: the sensors a fan
+  role that is not being controlled is waiting for.
+- **`gpu_inventory_revision` on `/status`,** which changes when the detected graphics cards do.
+
+### Fixed
+
+- **A graphics card whose driver starts after the daemon is no longer missing until a restart.** The
+  daemon looked for cards once, at its own start. On a fast boot it could look before the graphics
+  driver was ready, and then the card's temperatures were missing, its fan was not controlled, and
+  other fans following its temperature held their speed. The daemon now keeps looking, every 5
+  seconds and on **Rescan Hardware**, for AMD, Intel and NVIDIA cards, and takes up fan control of a
+  card it finds. With the opt-in NVIDIA telemetry a restart can still be needed: systemd gives the
+  service only the `/dev/nvidia*` files that existed when it started.
+- **An AMD card seen while its driver was still starting is no longer left read-only.** The driver
+  publishes a card's fan curve slightly after the card itself.
+
 ## [5.9.1] — 2026-12-28
 
 Pairs with `ventulus` >= v2.23.0; ventulus 6.4.1 is the matching GUI release.

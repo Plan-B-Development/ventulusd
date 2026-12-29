@@ -2903,68 +2903,24 @@ async fn async_main(cli: CliOptions) {
     let initial_profile = resolve_initial_profile(&profile_search_dirs, cli.profile.as_ref());
     let active_profile: Arc<Mutex<Option<DaemonProfile>>> = Arc::new(Mutex::new(initial_profile));
 
-    // Detect AMD GPUs
-    let amd_gpus =
-        ventulusd::hwmon::gpu_detect::detect_amd_gpus(std::path::Path::new(HWMON_SYSFS_ROOT));
-    if !amd_gpus.is_empty() {
-        for gpu in &amd_gpus {
-            log::info!(
-                "AMD GPU detected: {} (PCI {}, fan control: {})",
-                gpu.display_label(),
-                gpu.pci_bdf,
-                gpu.fan_control_method(),
-            );
-        }
+    // Detect the graphics cards, read once here so the first tick already has
+    // them. `gpu_watch_loop` keeps looking after that (DEC-515): a driver can
+    // register its card after this point. Intel, nouveau and NVML cards are
+    // read-only telemetry (DEC-121, DEC-204); NVML is opt-in, off by default,
+    // and degrades to nothing when absent.
+    let gpus = Arc::new(ventulusd::hwmon::gpu_inventory::GpuInventory::default());
+    if let Some(found) = ventulusd::hwmon::gpu_inventory::GpuScan::read(hwmon_root) {
+        gpus.adopt(found);
     }
-    if amd_gpus.iter().any(|g| g.fan_curve_path.is_some()) {
-        keep_pmfw_record(cache.gpu_handback(), record_dir.as_deref());
-    }
-
-    // Detect Intel discrete GPUs (DEC-121). Read-only monitoring — temps +
-    // fan RPM; no fan write path exists in the kernel.
-    let intel_gpus = ventulusd::hwmon::intel_gpu_detect::detect_intel_gpus(std::path::Path::new(
-        HWMON_SYSFS_ROOT,
-    ));
-    for gpu in &intel_gpus {
-        log::info!(
-            "Intel GPU detected: {} (driver {}, PCI {}, fan control: {} [firmware-managed])",
-            gpu.display_label(),
-            gpu.driver,
-            gpu.pci_bdf,
-            gpu.fan_control_method(),
-        );
-    }
-    let intel_gpus_for_poll = intel_gpus.clone();
-
-    // Detect nouveau-backed NVIDIA discrete GPUs (DEC-204). Read-only telemetry —
-    // temps flow through the sensor pipeline; fan RPM is polled here. The writable
-    // nouveau `pwm1` is excluded from hwmon discovery (`is_gpu_owned_hwmon`)
-    // so the engine never drives it. Passed straight to the poll loop (no AppState
-    // store yet — the `/capabilities` + `/diagnostics` surfaces land in a later phase).
-    let nouveau_gpus_for_poll = ventulusd::hwmon::nouveau_detect::detect_nouveau_gpus(
-        std::path::Path::new(HWMON_SYSFS_ROOT),
-    );
-    for gpu in &nouveau_gpus_for_poll {
-        log::info!(
-            "NVIDIA GPU detected (nouveau): PCI {} (fan RPM: {} [read-only])",
-            gpu.pci_bdf,
-            if gpu.has_fan_rpm { "available" } else { "none" },
-        );
-    }
-
-    // Initialise the opt-in, read-only NVIDIA NVML telemetry backend (DEC-204).
-    // Default: disabled — `libnvidia-ml.so.1` is never loaded. When enabled but
-    // NVML is absent or fails to init, this degrades to a no-op backend (never
-    // fatal). EXPERIMENTAL: the real NVML path is unverified on hardware.
-    let nvml_backend =
-        ventulusd::hwmon::nvml::init_nvml_backend(config.detection.enable_nvidia_telemetry);
-
-    // Unified NVIDIA GPU identity (nouveau + NVML legs), gathered once for the
-    // `/capabilities` + `/diagnostics/hardware` surfaces (DEC-204). Read-only.
-    // Gathered before `nouveau_gpus_for_poll` / `nvml_backend` are moved into
-    // the poll loop below.
-    let nvidia_gpus =
-        ventulusd::hwmon::nvidia::gather_nvidia_gpus(&nouveau_gpus_for_poll, &*nvml_backend);
+    let nvml_enabled = config.detection.enable_nvidia_telemetry;
+    gpus.adopt_nvml(ventulusd::hwmon::nvml::init_nvml_backend(nvml_enabled));
+    // The list lives as long as the process, on purpose: at a stop the kernel
+    // releases NVML. Dropping it there would run `nvmlShutdown` while the process
+    // exits.
+    std::mem::forget(gpus.clone());
+    // [SAFETY] DEC-515: whatever was detected. A card found later is written by
+    // the engine too, and its crash record must exist before that first write.
+    keep_pmfw_record(cache.gpu_handback(), record_dir.as_deref());
 
     // DEC-206/207: share ONE rollup Arc between the AppState poll mirror and the
     // AssessmentCache — the cache's store() writes both in lockstep so the poll
@@ -3010,9 +2966,7 @@ async fn async_main(cli: CliOptions) {
         last_openfan_rescan: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         adopted_poll_tasks: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
         openfan_maintenance: Default::default(),
-        amd_gpus,
-        intel_gpus,
-        nvidia_gpus,
+        gpus: gpus.clone(),
         profile_search_dirs: parking_lot::RwLock::new(profile_search_dirs),
         config_path: config_path.clone(),
         runtime_config_path: runtime_config_path.clone(),
@@ -3069,7 +3023,7 @@ async fn async_main(cli: CliOptions) {
     let hwmon_history = history.clone();
     let hwmon_interval = Duration::from_millis(config.polling.poll_interval_ms);
     let hwmon_shutdown = poll_shutdown_rx.clone();
-    let gpu_infos_for_poll = app_state.amd_gpus.clone();
+    let gpus_for_poll = gpus.clone();
     let sensor_rescan_for_poll = app_state.sensor_rescan_requested.clone();
     // DEC-146 P3-9: keep the JoinHandles for the poll/engine tasks so
     // shutdown can await them before restoring hardware to automatic.
@@ -3097,10 +3051,7 @@ async fn async_main(cli: CliOptions) {
             hwmon_cache,
             hwmon_history,
             hwmon_headers_for_poll,
-            gpu_infos_for_poll,
-            intel_gpus_for_poll,
-            nouveau_gpus_for_poll,
-            nvml_backend,
+            gpus_for_poll,
             hwmon_root,
             // DEC-294: the real DMI root. The loop reads the board vendor from
             // it once, to gate the bogus-sensor demotion.
@@ -3120,6 +3071,33 @@ async fn async_main(cli: CliOptions) {
         tokio::spawn(async move {
             ventulusd::polling::monitor_fan_poll_loop(cache, hwmon_root, hwmon_interval, shutdown)
                 .await;
+        });
+    }
+
+    // ── Keep the GPU list current (DEC-515) ─────────────────────────
+    // Not supervised and not joined at shutdown: it writes no hardware, and
+    // without it the daemon keeps the cards it already has.
+    {
+        let gpus = gpus.clone();
+        let sensor_rescan = app_state.sensor_rescan_requested.clone();
+        let shutdown = poll_shutdown_rx.clone();
+        let nvml_loader = nvml_enabled.then(|| -> ventulusd::hwmon::gpu_inventory::NvmlLoader {
+            Arc::new(|| {
+                ventulusd::hwmon::nvml::load_nvml()
+                    .inspect_err(|e| log::debug!("NVML is still unavailable: {e}"))
+                    .ok()
+            })
+        });
+        tokio::spawn(async move {
+            ventulusd::hwmon::gpu_inventory::gpu_watch_loop(
+                gpus,
+                hwmon_root,
+                Path::new(ventulusd::hwmon::gpu_inventory::PCI_DEVICES_ROOT),
+                nvml_loader,
+                sensor_rescan,
+                shutdown,
+            )
+            .await;
         });
     }
 
@@ -3215,7 +3193,7 @@ async fn async_main(cli: CliOptions) {
             .hwmon_controller
             .as_ref()
             .map(|h| h.controller().clone());
-        let engine_gpus = app_state.amd_gpus.clone();
+        let engine_gpus = gpus.clone();
         let engine_overrides = app_state.override_table.clone();
         let engine_roles = app_state.header_roles.clone();
         let engine_shutdown = poll_shutdown_rx;
@@ -5306,7 +5284,8 @@ mod tests {
         for later in [
             "cache.set_hand_back_record_dir(",
             "keep_handback_record(ctrl.handback(), record_dir.as_deref());",
-            "keep_pmfw_record(cache.gpu_handback(), record_dir.as_deref());",
+            // DEC-515: at the function's own indentation, so whatever was detected.
+            "\n    keep_pmfw_record(cache.gpu_handback(), record_dir.as_deref());",
             "profile_engine::profile_engine_loop(",
             "server::serve(",
         ] {

@@ -57,6 +57,8 @@ pub struct SkipRecord {
     pub control_id: String,
     pub control_name: String,
     pub reason: SkipReason,
+    /// The sensors its curve reads that have no reading (DEC-515).
+    pub missing_sensors: Vec<String>,
 }
 
 /// How much of a control this daemon can actually write (`OFN-j`).
@@ -200,6 +202,7 @@ pub enum SkipEvent {
         id: String,
         name: String,
         reason: SkipReason,
+        missing_sensors: Vec<String>,
     },
     /// A previously-listed control resolved again (or left the profile).
     Resumed { id: String, name: String },
@@ -213,7 +216,7 @@ pub struct SkippedControlTracker {
     /// Consecutive skipped-tick count per control id, for controls not yet
     /// listed. Cleared the moment a control resolves.
     streak: HashMap<String, u32>,
-    /// Currently-listed controls. `since` and `reason` are stable for the
+    /// Currently-listed controls. `since`, `reason` and `missing_sensors` are stable for the
     /// lifetime of one skip — set once, on entry, mirroring
     /// `SensorFailureTracker`'s quarantine entries. A control whose *cause*
     /// changes while it is already listed keeps the original reason rather than
@@ -276,6 +279,7 @@ impl SkippedControlTracker {
                         control_id: s.control_id.clone(),
                         control_name: s.control_name.clone(),
                         reason: s.reason,
+                        missing_sensors: s.missing_sensors.clone(),
                         since: now,
                     },
                 );
@@ -283,6 +287,7 @@ impl SkippedControlTracker {
                     id: s.control_id.clone(),
                     name: s.control_name.clone(),
                     reason: s.reason,
+                    missing_sensors: s.missing_sensors.clone(),
                 });
             }
         }
@@ -323,6 +328,7 @@ mod tests {
             control_id: id.to_string(),
             control_name: format!("{id} fans"),
             reason,
+            missing_sensors: Vec::new(),
         }
     }
 
@@ -347,6 +353,7 @@ mod tests {
                 id: "ctl".into(),
                 name: "ctl fans".into(),
                 reason: SkipReason::MixUnresolvable,
+                missing_sensors: Vec::new(),
             }]
         );
         assert_eq!(t.snapshot().len(), 1, "listed on the 3rd consecutive tick");
@@ -485,6 +492,7 @@ mod tests {
                 id: "ctl".into(),
                 name: "ctl fans".into(),
                 reason: SkipReason::CurveNotFound,
+                missing_sensors: Vec::new(),
             }],
             "after a clear the control must be reported afresh"
         );

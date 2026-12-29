@@ -870,14 +870,27 @@ impl PmfwHandBack {
     /// Call **before** the write: a line naming a card that never got the write
     /// replays as a harmless reset, while a card on the daemon's curve that no
     /// line names is left on it after a crash. The record is rewritten only when
-    /// the card is new, so the engine's 1 Hz writes cost a map lookup.
+    /// the card is new or names a file it did not (`amdgpu` creates `fan_curve`
+    /// before `fan_zero_rpm_enable`, and a late card can be taken in between,
+    /// DEC-515), so the engine's 1 Hz writes cost a map lookup. A path once
+    /// recorded is kept when a later take does not name it.
     ///
     /// A record that cannot be written is logged once and the write goes on
     /// (the user's choice, DEC-435): the clean stop and the panic hook still read
     /// this list; only the crash backstop is lost.
     pub fn note_take(&self, fan_id: &str, fan_curve: &Path, zero_rpm: Option<&Path>) {
         let mut state = self.state.lock();
-        if state.taken.contains_key(fan_id) {
+        if let Some((known_curve, known_zero_rpm)) = state.taken.get_mut(fan_id) {
+            let gained = known_curve != fan_curve
+                || zero_rpm.is_some_and(|p| known_zero_rpm.as_deref() != Some(p));
+            if gained {
+                *known_curve = fan_curve.to_path_buf();
+                if let Some(p) = zero_rpm {
+                    *known_zero_rpm = Some(p.to_path_buf());
+                }
+                persist_pmfw(&mut state);
+                return;
+            }
             // A record that failed to write is retried on every take until it
             // lands; otherwise one refused write would leave the card off the
             // crash record for the rest of the process.
@@ -1766,6 +1779,29 @@ FAN_CURVE(fan speed): 15% 100%
     /// A record that failed to write is retried on the next take of a card that
     /// is already listed (the engine's next tick), not only when the list
     /// changes (DEC-435 review).
+    /// `amdgpu` creates `fan_curve` before `fan_zero_rpm_enable`: a card taken
+    /// in between must still have its zero-RPM mode given back after a crash.
+    #[test]
+    fn a_zero_rpm_file_that_appears_after_the_take_joins_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join(PMFW_RECORD_FILE_NAME);
+        let curve = dir.path().join("fan_curve");
+        let zero_rpm = dir.path().join("fan_zero_rpm_enable");
+        let ledger = PmfwHandBack::default();
+        ledger.set_record_path(record.clone());
+
+        ledger.note_take("amd_gpu:a", &curve, None);
+        ledger.note_take("amd_gpu:a", &curve, Some(&zero_rpm));
+        let both = Some((curve.clone(), Some(zero_rpm.clone())));
+        assert_eq!(ledger.taken_paths("amd_gpu:a"), both);
+        let line = format!("{}\t{}", curve.display(), zero_rpm.display());
+        let on_disk = std::fs::read_to_string(&record).unwrap();
+        assert!(on_disk.lines().any(|l| l == line), "{on_disk}");
+
+        ledger.note_take("amd_gpu:a", &curve, None);
+        assert_eq!(ledger.taken_paths("amd_gpu:a"), both, "never forgotten");
+    }
+
     #[test]
     fn a_failed_pmfw_record_write_is_retried_on_the_next_take() {
         let dir = tempfile::tempdir().unwrap();

@@ -181,7 +181,7 @@ fn cstr_to_string(buf: &[c_char]) -> String {
 pub struct NvmlLib {
     // Owns the dlopen'd library so it outlives every call made through the
     // resolved fn pointers below; dropping it (dlclose) would leave them
-    // dangling. `Drop for RealNvml` calls nvmlShutdown before this struct drops,
+    // dangling. `Drop for InitialisedNvml` calls nvmlShutdown before this struct drops,
     // so the teardown order is always nvmlShutdown -> dlclose. Never read directly.
     #[allow(dead_code)]
     _lib: Library,

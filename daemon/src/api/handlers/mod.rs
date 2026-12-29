@@ -116,6 +116,7 @@ pub(crate) fn build_skipped_entries(snap: &DaemonState, now: Instant) -> Vec<Ski
             control_id: c.control_id.clone(),
             control_name: c.control_name.clone(),
             reason: c.reason.as_token().to_string(),
+            missing_sensors: c.missing_sensors.clone(),
             skipped_for_ms: now.duration_since(c.since).as_millis() as u64,
         })
         .collect();
@@ -614,15 +615,9 @@ pub struct AppState {
     /// the current or last run's record, its cancel flag and its task for the
     /// shutdown drain. The run's claim on the controller lives in the cache.
     pub openfan_maintenance: Arc<crate::openfan_maintenance::MaintenanceSlot>,
-    /// Detected AMD GPU info (populated at startup). Empty if no AMD GPU found.
-    pub amd_gpus: Vec<crate::hwmon::gpu_detect::AmdGpuInfo>,
-    /// Detected Intel discrete GPU info (populated at startup). Empty if none
-    /// found. Read-only telemetry — no fan write path (DEC-121).
-    pub intel_gpus: Vec<crate::hwmon::intel_gpu_detect::IntelGpuInfo>,
-    /// Unified NVIDIA discrete GPU identity (nouveau + NVML legs), gathered at
-    /// startup. Empty if none found. Read-only telemetry — no fan write path
-    /// (DEC-204).
-    pub nvidia_gpus: Vec<crate::hwmon::nvidia::NvidiaGpuIdentity>,
+    /// The detected GPUs of every vendor, which a card can join after startup
+    /// (DEC-515). Take one `snapshot()` per request.
+    pub gpus: Arc<crate::hwmon::gpu_inventory::GpuInventory>,
     /// Configured profile search directories (from daemon.toml [profiles] section).
     /// Wrapped in RwLock to allow runtime updates via SIGHUP reload or API endpoint.
     pub profile_search_dirs: parking_lot::RwLock<Vec<std::path::PathBuf>>,
@@ -1599,6 +1594,19 @@ pub(crate) fn build_status_response(
     // taken and released within this statement, so lock order is preserved.
     let readiness = state.readiness_rollup.lock().clone();
 
+    // DEC-515: leaf reads, like the ones above.
+    let gpu_inventory_revision = state.gpus.snapshot().revision;
+    let undetected_gpus = state
+        .gpus
+        .undetected()
+        .into_iter()
+        .map(|g| UndetectedGpuEntry {
+            pci_bdf: g.pci_bdf,
+            driver: g.driver,
+            undetected_for_ms: g.since.elapsed().as_millis() as u64,
+        })
+        .collect();
+
     StatusResponse {
         api_version: API_VERSION,
         daemon_version: state.daemon_version.clone(),
@@ -1653,6 +1661,8 @@ pub(crate) fn build_status_response(
         openfan_link: openfan.link,
         openfan_maintenance: openfan.maintenance,
         openfan_silent_board: openfan.silent_board,
+        gpu_inventory_revision,
+        undetected_gpus,
     }
 }
 

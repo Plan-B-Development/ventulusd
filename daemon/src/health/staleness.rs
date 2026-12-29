@@ -970,6 +970,7 @@ mod tests {
             control_id: "ctl".into(),
             control_name: "Front intake".into(),
             reason: SkipReason::CurveNotFound,
+            missing_sensors: Vec::new(),
             since: now - Duration::from_secs(30),
         }];
 
@@ -1015,6 +1016,7 @@ mod tests {
                 control_id: format!("ctl{i}"),
                 control_name: format!("Control {i}"),
                 reason: SkipReason::SensorUnavailable,
+                missing_sensors: Vec::new(),
                 since: now - Duration::from_secs(3600),
             })
             .collect();
@@ -1039,12 +1041,14 @@ mod tests {
                 control_id: "recent".into(),
                 control_name: "Recent".into(),
                 reason: SkipReason::CurveNotFound,
+                missing_sensors: Vec::new(),
                 since: now - Duration::from_secs(2),
             },
             SkippedControl {
                 control_id: "old".into(),
                 control_name: "Old".into(),
                 reason: SkipReason::CurveNotFound,
+                missing_sensors: Vec::new(),
                 since: now - Duration::from_secs(900),
             },
         ];
@@ -1063,6 +1067,7 @@ mod tests {
             control_id: id.into(),
             control_name: id.into(),
             reason,
+            missing_sensors: Vec::new(),
             since: now - Duration::from_secs(10),
         }
     }

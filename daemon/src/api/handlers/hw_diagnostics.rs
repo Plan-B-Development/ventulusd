@@ -189,6 +189,7 @@ fn build_hardware_diagnostics(state: &AppState) -> (StatusCode, Json<serde_json:
     // independently of the hwmon scan so a GPU whose amdgpu driver did not
     // bind (blacklist, KMS failure, vfio-pci passthrough) is still reported —
     // such a device has no hwmon node and is absent from `gpu` below.
+    let gpus = state.gpus.snapshot();
     let amd_pci_raw = crate::hwmon::gpu_detect::detect_amd_pci_devices();
     let amdgpu_module_loaded = crate::hwmon::gpu_detect::amdgpu_module_loaded();
     let amd_pci_devices: Vec<AmdPciDeviceInfo> = amd_pci_raw
@@ -198,17 +199,17 @@ fn build_hardware_diagnostics(state: &AppState) -> (StatusCode, Json<serde_json:
             pci_device_id: d.pci_device_id,
             driver: d.driver.clone(),
             amdgpu_bound: d.amdgpu_bound(),
-            hwmon_present: state.amd_gpus.iter().any(|g| g.pci_bdf == d.pci_bdf),
+            hwmon_present: gpus.amd.iter().any(|g| g.pci_bdf == d.pci_bdf),
         })
         .collect();
 
     // GPU diagnostics from detected GPUs
-    let gpu_diag = amd_gpu_diagnostics(&state.amd_gpus, &amd_pci_raw, kernel_release.as_deref());
+    let gpu_diag = amd_gpu_diagnostics(&gpus.amd, &amd_pci_raw, kernel_release.as_deref());
 
     // Intel discrete GPU diagnostics (DEC-121). Read-only — the note explains
     // why fan control is unavailable, grounded in the kernel ABI / firmware.
     let intel_gpu_diag =
-        crate::hwmon::intel_gpu_detect::select_primary_intel_gpu(&state.intel_gpus).map(|gpu| {
+        crate::hwmon::intel_gpu_detect::select_primary_intel_gpu(&gpus.intel).map(|gpu| {
             IntelGpuDiagnostics {
                 pci_bdf: gpu.pci_bdf.clone(),
                 pci_id: gpu.pci_bdf.clone(),
@@ -225,7 +226,7 @@ fn build_hardware_diagnostics(state: &AppState) -> (StatusCode, Json<serde_json:
     // NVIDIA discrete GPU diagnostics (DEC-204). Read-only — the note explains
     // why fan control is unavailable for both driver legs.
     let nvidia_gpu_diag =
-        crate::hwmon::nvidia::select_primary_nvidia_gpu(&state.nvidia_gpus).map(|gpu| {
+        crate::hwmon::nvidia::select_primary_nvidia_gpu(&gpus.nvidia).map(|gpu| {
             NvidiaGpuDiagnostics {
                 pci_bdf: gpu.pci_bdf.clone(),
                 pci_id: gpu.pci_bdf.clone(),

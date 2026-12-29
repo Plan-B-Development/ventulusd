@@ -27,7 +27,7 @@ const PCI_DEVICES_ROOT: &str = "/sys/bus/pci/devices";
 const PP_OVERDRIVE_MASK: u32 = 0x4000;
 
 /// Detected AMD GPU with stable identity and capabilities.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AmdGpuInfo {
     /// PCI Bus:Device.Function address (e.g. `0000:03:00.0`). Stable across reboots.
     pub pci_bdf: String,
@@ -125,7 +125,7 @@ impl AmdGpuInfo {
     /// but not always the user's `ppfeaturemask`: since kernel 7.0 the driver
     /// hides the curve when the firmware reports an invalid fan range, so the
     /// kernel-parameter advice is given only while overdrive is off. The
-    /// startup log and the `feature_unavailable` hint both say this; it is
+    /// detection log and the `feature_unavailable` hint both say this; it is
     /// worded once, here.
     pub fn rdna_read_only_reason(&self) -> Option<String> {
         if self.fan_curve_path.is_some()
@@ -272,15 +272,19 @@ pub fn detect_amd_gpus_with_ppfeaturemask(
         }
     }
 
-    // Sort: discrete GPUs with fan interfaces first, then by PCI BDF
+    sort_by_preference(&mut gpus);
+    gpus
+}
+
+/// Discrete GPUs with fan interfaces first, then by PCI BDF — the order
+/// [`select_primary_gpu`] relies on.
+pub(crate) fn sort_by_preference(gpus: &mut [AmdGpuInfo]) {
     gpus.sort_by(|a, b| {
         b.has_any_fan_interface()
             .cmp(&a.has_any_fan_interface())
             .then(b.is_discrete.cmp(&a.is_discrete))
             .then(a.pci_bdf.cmp(&b.pci_bdf))
     });
-
-    gpus
 }
 
 /// Attempt to detect an AMD GPU from a single hwmon directory.
@@ -312,7 +316,7 @@ fn detect_single_gpu(hwmon_dir: &Path, overdrive_enabled: bool) -> Option<AmdGpu
     let fan_curve_path = find_fan_curve_path(&pci_path);
     let fan_zero_rpm_path = find_fan_zero_rpm_path(&pci_path);
 
-    let gpu = AmdGpuInfo {
+    Some(AmdGpuInfo {
         pci_bdf,
         pci_device_id,
         pci_revision,
@@ -326,11 +330,7 @@ fn detect_single_gpu(hwmon_dir: &Path, overdrive_enabled: bool) -> Option<AmdGpu
         has_pwm,
         has_pwm_enable,
         overdrive_enabled,
-    };
-    if let Some(reason) = gpu.rdna_read_only_reason() {
-        log::info!("{reason}");
-    }
-    Some(gpu)
+    })
 }
 
 /// Resolve the `device` symlink to the actual PCI device path.

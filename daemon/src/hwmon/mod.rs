@@ -21,6 +21,7 @@ pub mod driver_lease;
 pub mod gigabyte_siv;
 pub mod gpu_detect;
 pub mod gpu_fan;
+pub mod gpu_inventory;
 pub mod handback;
 pub mod header_caps;
 pub mod intel_gpu_detect;

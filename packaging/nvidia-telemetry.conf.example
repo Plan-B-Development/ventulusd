@@ -47,6 +47,8 @@
 # Expose the NVIDIA control device and per-GPU nodes; the base unit's
 # DeviceAllow= list (ttyACM/ttyUSB only) otherwise blocks them. DeviceAllow=
 # accumulates. Add more `/dev/nvidiaN rw` lines for additional GPUs.
+# systemd skips a node that does not exist when the service starts: if the NVIDIA
+# driver comes up later, restart ventulusd.
 DeviceAllow=/dev/nvidiactl rw
 DeviceAllow=/dev/nvidia0 rw
 # DeviceAllow=/dev/nvidia1 rw

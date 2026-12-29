@@ -313,6 +313,8 @@ pub struct SkippedControl {
     pub control_id: String,
     pub control_name: String,
     pub reason: SkipReason,
+    /// The sensors its curve reads that had no reading when it was listed.
+    pub missing_sensors: Vec<String>,
     /// When the control was first listed (i.e. when the debounce was satisfied),
     /// not when it first skipped.
     pub since: Instant,

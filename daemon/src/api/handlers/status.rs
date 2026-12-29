@@ -266,44 +266,47 @@ pub async fn capabilities_handler(
         None => (0, false),
     };
 
+    // DEC-515: one view of the GPUs for the whole answer.
+    let gpus = state.gpus.snapshot();
+
     // AMD GPU detection
     let amd_gpu_cap = amd_gpu_capability(
-        &state.amd_gpus,
+        &gpus.amd,
         crate::hwmon::kernel_warnings::read_kernel_release().as_deref(),
     );
 
     // Intel discrete GPU detection (DEC-121) — read-only monitoring only.
-    let intel_gpu_cap =
-        match crate::hwmon::intel_gpu_detect::select_primary_intel_gpu(&state.intel_gpus) {
-            Some(gpu) => IntelGpuCapability {
-                present: true,
-                model_name: gpu.marketing_name.clone(),
-                display_label: gpu.display_label(),
-                pci_id: Some(gpu.pci_bdf.clone()),
-                pci_bdf: Some(gpu.pci_bdf.clone()),
-                pci_device_id: Some(gpu.pci_device_id),
-                driver: Some(gpu.driver.clone()),
-                fan_control_method: gpu.fan_control_method().to_string(),
-                fan_rpm_available: gpu.has_fan_rpm,
-                is_discrete: gpu.is_discrete,
-            },
-            None => IntelGpuCapability {
-                present: false,
-                model_name: None,
-                display_label: "Intel D-GPU".to_string(),
-                pci_id: None,
-                pci_bdf: None,
-                pci_device_id: None,
-                driver: None,
-                fan_control_method: "none".to_string(),
-                fan_rpm_available: false,
-                is_discrete: false,
-            },
-        };
+    let intel_gpu_cap = match crate::hwmon::intel_gpu_detect::select_primary_intel_gpu(&gpus.intel)
+    {
+        Some(gpu) => IntelGpuCapability {
+            present: true,
+            model_name: gpu.marketing_name.clone(),
+            display_label: gpu.display_label(),
+            pci_id: Some(gpu.pci_bdf.clone()),
+            pci_bdf: Some(gpu.pci_bdf.clone()),
+            pci_device_id: Some(gpu.pci_device_id),
+            driver: Some(gpu.driver.clone()),
+            fan_control_method: gpu.fan_control_method().to_string(),
+            fan_rpm_available: gpu.has_fan_rpm,
+            is_discrete: gpu.is_discrete,
+        },
+        None => IntelGpuCapability {
+            present: false,
+            model_name: None,
+            display_label: "Intel D-GPU".to_string(),
+            pci_id: None,
+            pci_bdf: None,
+            pci_device_id: None,
+            driver: None,
+            fan_control_method: "none".to_string(),
+            fan_rpm_available: false,
+            is_discrete: false,
+        },
+    };
 
     // NVIDIA discrete GPU detection (DEC-204) — read-only monitoring only
-    // (nouveau hwmon leg + opt-in NVML leg, unified in `state.nvidia_gpus`).
-    let nvidia_gpu_cap = match crate::hwmon::nvidia::select_primary_nvidia_gpu(&state.nvidia_gpus) {
+    // (nouveau hwmon leg + opt-in NVML leg, unified in `gpus.nvidia`).
+    let nvidia_gpu_cap = match crate::hwmon::nvidia::select_primary_nvidia_gpu(&gpus.nvidia) {
         Some(gpu) => NvidiaGpuCapability {
             present: true,
             model_name: gpu.model_name.clone(),
@@ -388,7 +391,7 @@ pub async fn capabilities_handler(
                 write_support: hwmon_writable,
             },
             amd_gpu: amd_gpu_cap,
-            amd_gpus: amd_gpu_card_capabilities(&state.amd_gpus),
+            amd_gpus: amd_gpu_card_capabilities(&gpus.amd),
             intel_gpu: intel_gpu_cap,
             nvidia_gpu: nvidia_gpu_cap,
             aio_hwmon: aio_hwmon_cap,

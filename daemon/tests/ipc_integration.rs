@@ -118,9 +118,7 @@ fn test_app_state_inner(engine_ticked: bool, runtime_cfg: std::path::PathBuf) ->
         last_openfan_rescan: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         adopted_poll_tasks: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
         openfan_maintenance: Default::default(),
-        amd_gpus: Vec::new(),
-        intel_gpus: Vec::new(),
-        nvidia_gpus: Vec::new(),
+        gpus: Default::default(),
         profile_search_dirs: parking_lot::RwLock::new(Vec::new()),
         config_path: String::new(),
         runtime_config_path: runtime_cfg,
@@ -906,9 +904,7 @@ async fn fans_endpoint_tags_intel_gpu_source_by_id_prefix() {
         last_openfan_rescan: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         adopted_poll_tasks: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
         openfan_maintenance: Default::default(),
-        amd_gpus: Vec::new(),
-        intel_gpus: Vec::new(),
-        nvidia_gpus: Vec::new(),
+        gpus: Default::default(),
         profile_search_dirs: parking_lot::RwLock::new(Vec::new()),
         config_path: String::new(),
         runtime_config_path: std::path::PathBuf::new(),
@@ -1193,9 +1189,12 @@ fn test_app_state_with_nvidia_gpu(
         last_openfan_rescan: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         adopted_poll_tasks: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
         openfan_maintenance: Default::default(),
-        amd_gpus: Vec::new(),
-        intel_gpus: Vec::new(),
-        nvidia_gpus: vec![gpu],
+        gpus: ventulusd::hwmon::gpu_inventory::GpuInventory::with_set(
+            ventulusd::hwmon::gpu_inventory::GpuSet {
+                nvidia: vec![gpu],
+                ..Default::default()
+            },
+        ),
         profile_search_dirs: parking_lot::RwLock::new(Vec::new()),
         config_path: String::new(),
         runtime_config_path: std::path::PathBuf::new(),
@@ -1258,7 +1257,7 @@ async fn diagnostics_intel_note_follows_whether_pwm_is_exposed() {
         let mut state = Arc::try_unwrap(test_app_state())
             .ok()
             .expect("fresh test state has one owner");
-        state.intel_gpus = vec![IntelGpuInfo {
+        let intel = vec![IntelGpuInfo {
             pci_bdf: "0000:03:00.0".into(),
             pci_device_id: 0xE20B,
             pci_revision: 0,
@@ -1270,6 +1269,12 @@ async fn diagnostics_intel_note_follows_whether_pwm_is_exposed() {
             has_fan_rpm: true,
             pwm_exposed,
         }];
+        state.gpus = ventulusd::hwmon::gpu_inventory::GpuInventory::with_set(
+            ventulusd::hwmon::gpu_inventory::GpuSet {
+                intel,
+                ..Default::default()
+            },
+        );
         let (path, shutdown, _dir) = start_test_server(Arc::new(state)).await;
 
         let (status, json) = uds_get(&path, "/diagnostics/hardware").await;
@@ -1295,7 +1300,7 @@ async fn diagnostics_intel_note_follows_whether_pwm_is_exposed() {
 
 #[tokio::test]
 async fn capabilities_and_diagnostics_report_nvidia_gpu_when_present() {
-    // The handlers must read `state.nvidia_gpus` into both the capability and
+    // The handlers must read the inventory's NVIDIA list into both the capability and
     // the diagnostics surfaces (DEC-204), read-only.
     use ventulusd::hwmon::nvidia::NvidiaGpuIdentity;
     let bdf = "0000:03:00.0";
@@ -1658,9 +1663,7 @@ fn test_app_state_with_board(
         last_openfan_rescan: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         adopted_poll_tasks: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
         openfan_maintenance: Default::default(),
-        amd_gpus: Vec::new(),
-        intel_gpus: Vec::new(),
-        nvidia_gpus: Vec::new(),
+        gpus: Default::default(),
         profile_search_dirs: parking_lot::RwLock::new(Vec::new()),
         config_path: String::new(),
         runtime_config_path: std::path::PathBuf::new(),
@@ -2074,9 +2077,7 @@ fn test_app_state_with_unsupported_gpu(pci_bdf: &str) -> Arc<AppState> {
         last_openfan_rescan: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         adopted_poll_tasks: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
         openfan_maintenance: Default::default(),
-        amd_gpus: vec![unsupported],
-        intel_gpus: Vec::new(),
-        nvidia_gpus: Vec::new(),
+        gpus: ventulusd::hwmon::gpu_inventory::GpuInventory::with_amd(vec![unsupported]),
         profile_search_dirs: parking_lot::RwLock::new(Vec::new()),
         config_path: String::new(),
         runtime_config_path: std::path::PathBuf::new(),
@@ -2184,9 +2185,7 @@ fn test_app_state_with_amd_gpu_info(
         last_openfan_rescan: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         adopted_poll_tasks: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
         openfan_maintenance: Default::default(),
-        amd_gpus: vec![gpu],
-        intel_gpus: Vec::new(),
-        nvidia_gpus: Vec::new(),
+        gpus: ventulusd::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
         profile_search_dirs: parking_lot::RwLock::new(Vec::new()),
         config_path: String::new(),
         runtime_config_path: std::path::PathBuf::new(),
@@ -2286,9 +2285,7 @@ fn test_app_state_with_amd_gpu(
         last_openfan_rescan: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         adopted_poll_tasks: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
         openfan_maintenance: Default::default(),
-        amd_gpus: vec![gpu],
-        intel_gpus: Vec::new(),
-        nvidia_gpus: Vec::new(),
+        gpus: ventulusd::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
         profile_search_dirs: parking_lot::RwLock::new(Vec::new()),
         config_path: String::new(),
         runtime_config_path: std::path::PathBuf::new(),
@@ -3662,9 +3659,7 @@ async fn deactivate_profile_resets_hwmon_coalescing() {
         last_openfan_rescan: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         adopted_poll_tasks: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
         openfan_maintenance: Default::default(),
-        amd_gpus: Vec::new(),
-        intel_gpus: Vec::new(),
-        nvidia_gpus: Vec::new(),
+        gpus: Default::default(),
         profile_search_dirs: parking_lot::RwLock::new(Vec::new()),
         config_path: String::new(),
         runtime_config_path: std::path::PathBuf::new(),
@@ -3804,9 +3799,7 @@ fn test_app_state_with_writable_pmfw_gpu(pci_bdf: &str) -> (Arc<AppState>, tempf
         last_openfan_rescan: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         adopted_poll_tasks: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
         openfan_maintenance: Default::default(),
-        amd_gpus: vec![pmfw],
-        intel_gpus: Vec::new(),
-        nvidia_gpus: Vec::new(),
+        gpus: ventulusd::hwmon::gpu_inventory::GpuInventory::with_amd(vec![pmfw]),
         profile_search_dirs: parking_lot::RwLock::new(Vec::new()),
         config_path: String::new(),
         runtime_config_path: std::path::PathBuf::new(),
@@ -4004,9 +3997,7 @@ async fn hwmon_discovery_excludes_amdgpu_end_to_end_via_ipc() {
         last_openfan_rescan: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         adopted_poll_tasks: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
         openfan_maintenance: Default::default(),
-        amd_gpus: Vec::new(),
-        intel_gpus: Vec::new(),
-        nvidia_gpus: Vec::new(),
+        gpus: Default::default(),
         profile_search_dirs: parking_lot::RwLock::new(Vec::new()),
         config_path: String::new(),
         runtime_config_path: std::path::PathBuf::new(),
@@ -4095,9 +4086,7 @@ fn test_app_state_with_profile_dirs(dirs: Vec<std::path::PathBuf>) -> Arc<AppSta
         last_openfan_rescan: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         adopted_poll_tasks: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
         openfan_maintenance: Default::default(),
-        amd_gpus: Vec::new(),
-        intel_gpus: Vec::new(),
-        nvidia_gpus: Vec::new(),
+        gpus: Default::default(),
         profile_search_dirs: parking_lot::RwLock::new(dirs),
         config_path: String::new(),
         runtime_config_path: std::path::PathBuf::new(),
@@ -10762,4 +10751,77 @@ async fn hardware_diagnostics_answer_while_a_hwmon_write_holds_the_lock() {
 
     let _ = shutdown.send(());
     let _ = std::fs::remove_file(&path);
+}
+
+/// DEC-515: a card found after startup reaches `/capabilities`, moves the
+/// revision a client watches on `/status`, and is found at once when
+/// `POST /hwmon/rescan` asks, not at the watch's next interval.
+#[tokio::test]
+async fn a_gpu_that_appears_after_startup_reaches_the_api_on_a_rescan() {
+    use ventulusd::hwmon::gpu_inventory::{gpu_watch_loop, UndetectedGpu};
+
+    let tree = tempfile::tempdir().unwrap();
+    let (hwmon, pci) = (tree.path().join("hwmon"), tree.path().join("pci"));
+    let card = pci.join("0000:03:00.0");
+    std::fs::create_dir_all(&hwmon).unwrap();
+    std::fs::create_dir_all(card.join("gpu_od/fan_ctrl")).unwrap();
+    std::fs::write(card.join("gpu_od/fan_ctrl/fan_curve"), "").unwrap();
+    for (attr, value) in [
+        ("device", "0x7550"),
+        ("revision", "0xc0"),
+        ("class", "0x030000"),
+    ] {
+        std::fs::write(card.join(attr), value).unwrap();
+    }
+
+    let state = test_app_state();
+    let (path, shutdown, _dir) = start_test_server(state.clone()).await;
+    let (stop, stop_rx) = tokio::sync::watch::channel(false);
+    let (gpus, flag) = (state.gpus.clone(), state.sensor_rescan_requested.clone());
+    let (hwmon_root, pci_root) = (hwmon.clone(), pci.clone());
+    let watch = tokio::spawn(async move {
+        gpu_watch_loop(gpus, &hwmon_root, &pci_root, None, flag, stop_rx).await;
+    });
+    // Past the watch's first, immediate scan; the next is seconds away.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let (_, caps) = uds_get(&path, "/capabilities").await;
+    assert_eq!(caps["devices"]["amd_gpu"]["present"], false);
+    let (_, before) = uds_get(&path, "/status").await;
+    assert!(before.get("undetected_gpus").is_none(), "omitted when none");
+
+    let node = hwmon.join("hwmon3");
+    std::fs::create_dir_all(&node).unwrap();
+    std::fs::write(node.join("fan1_input"), "900").unwrap();
+    std::os::unix::fs::symlink(&card, node.join("device")).unwrap();
+    std::fs::write(node.join("name"), "amdgpu").unwrap();
+    let (code, _) = uds_post(&path, "/hwmon/rescan", &serde_json::json!({})).await;
+    assert_eq!(code, 200);
+    let mut present = false;
+    for _ in 0..20 {
+        let (_, caps) = uds_get(&path, "/capabilities").await;
+        present = caps["devices"]["amd_gpu"]["present"] == true
+            && caps["devices"]["amd_gpu"]["fan_write_supported"] == true;
+        if present {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(present, "the rescan must find the card");
+    let (_, after) = uds_get(&path, "/poll").await;
+    assert_ne!(
+        after["status"]["gpu_inventory_revision"],
+        before["gpu_inventory_revision"]
+    );
+
+    let _ = stop.send(true);
+    watch.await.unwrap();
+    state.gpus.set_undetected(vec![UndetectedGpu {
+        pci_bdf: "0000:0b:00.0".into(),
+        driver: "amdgpu".into(),
+        since: std::time::Instant::now(),
+    }]);
+    let (_, status) = uds_get(&path, "/status").await;
+    assert_eq!(status["undetected_gpus"][0]["pci_bdf"], "0000:0b:00.0");
+    assert_eq!(status["undetected_gpus"][0]["driver"], "amdgpu");
+    let _ = shutdown.send(());
 }

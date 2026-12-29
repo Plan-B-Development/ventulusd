@@ -15,7 +15,8 @@ pub async fn gpu_reset_fan_handler(
     State(state): State<Arc<AppState>>,
     Path(gpu_id): Path<String>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let gpu = state.amd_gpus.iter().find(|g| g.pci_bdf == gpu_id);
+    let gpus = state.gpus.snapshot();
+    let gpu = gpus.amd.iter().find(|g| g.pci_bdf == gpu_id);
     let gpu = match gpu {
         Some(g) => g,
         None => {
@@ -324,7 +325,8 @@ pub async fn gpu_verify_handler(
     if let Some(resp) = super::verify_thermal_guard(&state.cache) {
         return resp;
     }
-    let gpu = match state.amd_gpus.iter().find(|g| g.pci_bdf == gpu_id) {
+    let gpus = state.gpus.snapshot();
+    let gpu = match gpus.amd.iter().find(|g| g.pci_bdf == gpu_id) {
         Some(g) => g,
         None => {
             return error_response(
@@ -1557,9 +1559,7 @@ mod tests {
             last_openfan_rescan: Arc::new(parking_lot::Mutex::new(None)),
             adopted_poll_tasks: Arc::new(parking_lot::Mutex::new(Default::default())),
             openfan_maintenance: Default::default(),
-            amd_gpus: vec![gpu],
-            intel_gpus: Vec::new(),
-            nvidia_gpus: Vec::new(),
+            gpus: crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
             profile_search_dirs: parking_lot::RwLock::new(Vec::new()),
             config_path: String::new(),
             runtime_config_path: std::path::PathBuf::new(),

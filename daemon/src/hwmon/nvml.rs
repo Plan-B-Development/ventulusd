@@ -19,6 +19,8 @@
 //! GPU (none available). It is gated behind `[detection] enable_nvidia_telemetry`
 //! (default `false`); when disabled the library is never even loaded.
 
+use std::mem::ManuallyDrop;
+use std::ops::Deref;
 use std::sync::Arc;
 
 use crate::hwmon::nvml_sys::NvmlLib;
@@ -124,10 +126,64 @@ struct RealDevice {
     model_name: Option<String>,
 }
 
-/// The live NVML backend. Owns the loaded library and the device handles for
-/// the process lifetime; `Drop` calls `nvmlShutdown`.
+/// The library between a successful `nvmlInit` and its `nvmlShutdown`.
+struct InitialisedNvml(NvmlLib);
+
+impl Deref for InitialisedNvml {
+    type Target = NvmlLib;
+    fn deref(&self) -> &NvmlLib {
+        &self.0
+    }
+}
+
+impl Drop for InitialisedNvml {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+/// Drops its value on a thread of its own.
+///
+/// [SAFETY] The GPU watch can replace the NVML backend at any time (DEC-515), so
+/// its last reference can go in the engine's tick, in the sensor poller or under
+/// the inventory's lock. `nvmlShutdown` is a driver call that can hang, and none
+/// of those may wait for one. If no thread can be started the value is leaked,
+/// never dropped here.
+struct OffThreadDrop<T: Send + 'static>(ManuallyDrop<T>);
+
+impl<T: Send + 'static> OffThreadDrop<T> {
+    fn new(value: T) -> Self {
+        Self(ManuallyDrop::new(value))
+    }
+}
+
+impl<T: Send + 'static> Deref for OffThreadDrop<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Send + 'static> Drop for OffThreadDrop<T> {
+    fn drop(&mut self) {
+        // SAFETY: `self` is being dropped, so its value is not used again.
+        let value = unsafe { ManuallyDrop::take(&mut self.0) };
+        // Still in a `ManuallyDrop`: a failed spawn drops the closure here.
+        let value = ManuallyDrop::new(value);
+        let release = move || drop(ManuallyDrop::into_inner(value));
+        if let Err(e) = std::thread::Builder::new()
+            .name("nvml-release".into())
+            .spawn(release)
+        {
+            log::warn!("NVML was left loaded: no thread to release it on: {e}");
+        }
+    }
+}
+
+/// The live NVML backend. Owns the loaded library and the device handles;
+/// dropping it calls `nvmlShutdown`, off the dropping thread.
 pub struct RealNvml {
-    lib: NvmlLib,
+    lib: OffThreadDrop<InitialisedNvml>,
     devices: Vec<RealDevice>,
     /// NVIDIA driver version (system-wide), read once at init. Best-effort.
     driver_version: Option<String>,
@@ -141,6 +197,9 @@ impl RealNvml {
     fn load_and_init() -> Result<Self, crate::hwmon::nvml_sys::NvmlError> {
         let lib = NvmlLib::load()?;
         lib.init()?;
+        // From here every way out is paired with an `nvmlShutdown`.
+        let initialised = OffThreadDrop::new(InitialisedNvml(lib));
+        let lib: &NvmlLib = &initialised;
         let count = lib.device_count()?;
         let driver_version = lib.driver_version();
 
@@ -175,7 +234,7 @@ impl RealNvml {
             });
         }
         Ok(Self {
-            lib,
+            lib: initialised,
             devices,
             driver_version,
         })
@@ -184,21 +243,20 @@ impl RealNvml {
 
 impl NvmlBackend for RealNvml {
     fn read_all(&self) -> Vec<NvmlReading> {
+        let lib: &NvmlLib = &self.lib;
         self.devices
             .iter()
             .map(|d| {
-                let temp_c = self.lib.temperature_c(d.handle).ok().map(|t| t as f64);
+                let temp_c = lib.temperature_c(d.handle).ok().map(|t| t as f64);
                 // One aggregate fan entity per GPU (DEC-044): read fan 0 as the
                 // representative. Duty % is available on any GPU that has fans
                 // (no driver-version gate); RPM needs driver R565+.
                 let (fan_duty_pct, fan_rpm) = if d.num_fans >= 1 {
-                    let duty = self
-                        .lib
+                    let duty = lib
                         .fan_duty_pct(d.handle, 0)
                         .ok()
                         .map(|p| p.min(u8::MAX as u32) as u8);
-                    let rpm = self
-                        .lib
+                    let rpm = lib
                         .fan_rpm(d.handle, 0)
                         .ok()
                         .flatten()
@@ -232,12 +290,6 @@ impl NvmlBackend for RealNvml {
     }
 }
 
-impl Drop for RealNvml {
-    fn drop(&mut self) {
-        self.lib.shutdown();
-    }
-}
-
 /// Construct the NVIDIA telemetry backend for this daemon run.
 ///
 /// Returns [`DisabledNvml`] (the library is never loaded) when `enabled` is
@@ -249,19 +301,26 @@ pub fn init_nvml_backend(enabled: bool) -> Arc<dyn NvmlBackend> {
         log::debug!("NVIDIA NVML telemetry disabled ([detection] enable_nvidia_telemetry = false)");
         return Arc::new(DisabledNvml);
     }
-    match RealNvml::load_and_init() {
-        Ok(real) => {
+    match load_nvml() {
+        Ok(backend) => {
             log::info!(
                 "NVIDIA NVML telemetry enabled: {} GPU(s) [experimental — unverified on hardware]",
-                real.devices.len()
+                backend.devices().len()
             );
-            Arc::new(real)
+            backend
         }
         Err(e) => {
             log::info!("NVIDIA NVML telemetry unavailable: {e} (continuing without it)");
             Arc::new(DisabledNvml)
         }
     }
+}
+
+/// Load NVML and list its GPUs. Also used by the GPU watch when an NVIDIA card's
+/// driver came up after startup (DEC-515); each load is reference-counted by
+/// NVML, so dropping one that found nothing new leaves another in use alone.
+pub fn load_nvml() -> Result<Arc<dyn NvmlBackend>, crate::hwmon::nvml_sys::NvmlError> {
+    RealNvml::load_and_init().map(|real| Arc::new(real) as Arc<dyn NvmlBackend>)
 }
 
 #[cfg(test)]
@@ -275,6 +334,32 @@ mod tests {
             fan_duty_pct: Some(42),
             fan_rpm: Some(1400),
         }
+    }
+
+    /// `nvmlShutdown` can hang in the driver, and the last reference to a
+    /// backend can go in the engine's tick or under the inventory's lock.
+    #[test]
+    fn a_teardown_that_hangs_does_not_block_the_thread_that_drops_it() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        struct Hangs(mpsc::Receiver<()>, mpsc::Sender<()>);
+        impl Drop for Hangs {
+            fn drop(&mut self) {
+                let _ = self.0.recv_timeout(Duration::from_secs(10));
+                let _ = self.1.send(());
+            }
+        }
+        let (release, released) = mpsc::channel();
+        let (finish, finished) = mpsc::channel();
+        drop(OffThreadDrop::new(Hangs(released, finish)));
+        assert!(
+            finished.try_recv().is_err(),
+            "the teardown is still hanging"
+        );
+        release.send(()).unwrap();
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the teardown still runs to its end");
     }
 
     #[test]

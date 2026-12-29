@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use super::util::read_sysfs_string;
 
 /// Detected nouveau-backed NVIDIA discrete GPU with a stable fan identity.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NouveauGpuInfo {
     /// PCI Bus:Device.Function address (e.g. `0000:03:00.0`). Stable across reboots.
     pub pci_bdf: String,

@@ -1833,7 +1833,10 @@ struct GpuFanWrite {
 /// docs. GPU thermal protection is the firmware's job.
 pub(crate) struct GpuBackend {
     cache: Arc<StateCache>,
-    gpu_infos: Arc<Vec<crate::hwmon::gpu_detect::AmdGpuInfo>>,
+    /// The shared GPU list (DEC-515), which a card can join after startup.
+    inventory: Arc<crate::hwmon::gpu_inventory::GpuInventory>,
+    /// The view of it this tick works from, taken by [`Self::refresh_cards`].
+    cards: Arc<crate::hwmon::gpu_inventory::GpuSet>,
     /// GPU writes that failed — skip retry until the speed changes or a
     /// cooldown elapses. Prevents 1/sec journal spam when PMFW rejects the
     /// value. Key: fan_id, Value: (failed_speed_pct, failure_instant).
@@ -1869,7 +1872,7 @@ pub(crate) struct GpuBackend {
     outstanding_batch: Vec<(String, u8)>,
     /// The fan ids `apply` can write: each detected card with a PMFW
     /// `fan_curve`, the same check its write loop makes (`GPU-a`, DEC-445).
-    /// Fixed at construction because `gpu_infos` is.
+    /// Rebuilt with `cards`.
     pmfw_fan_ids: HashSet<String>,
     /// Cards whose hand-back reset failed, and when (DEC-448). A card stays on
     /// the hand-back list when its reset fails — so every stop still resets it —
@@ -1881,26 +1884,24 @@ pub(crate) struct GpuBackend {
 impl GpuBackend {
     pub(crate) fn new(
         cache: Arc<StateCache>,
-        gpu_infos: Arc<Vec<crate::hwmon::gpu_detect::AmdGpuInfo>>,
+        inventory: Arc<crate::hwmon::gpu_inventory::GpuInventory>,
     ) -> Self {
-        Self::with_clock(cache, gpu_infos, Arc::new(crate::clock::SystemClock))
+        Self::with_clock(cache, inventory, Arc::new(crate::clock::SystemClock))
     }
 
     /// Construct on an injected clock. Tests advance a fake clock to exercise
     /// the fail-cooldown deterministically instead of sleeping 60 s.
     pub(crate) fn with_clock(
         cache: Arc<StateCache>,
-        gpu_infos: Arc<Vec<crate::hwmon::gpu_detect::AmdGpuInfo>>,
+        inventory: Arc<crate::hwmon::gpu_inventory::GpuInventory>,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        let pmfw_fan_ids = gpu_infos
-            .iter()
-            .filter(|g| g.fan_curve_path.is_some())
-            .map(|g| format!("amd_gpu:{}", g.pci_bdf))
-            .collect();
+        let cards = inventory.snapshot();
+        let pmfw_fan_ids = pmfw_fan_ids(&cards);
         Self {
             cache,
-            gpu_infos,
+            inventory,
+            cards,
             pmfw_fan_ids,
             give_back_failed: HashMap::new(),
             fail_cache: HashMap::new(),
@@ -1932,7 +1933,33 @@ impl GpuBackend {
     }
 }
 
+/// The fan id of each card in `cards` the engine can write.
+fn pmfw_fan_ids(cards: &crate::hwmon::gpu_inventory::GpuSet) -> HashSet<String> {
+    cards
+        .amd
+        .iter()
+        .filter(|g| g.fan_curve_path.is_some())
+        .map(|g| format!("amd_gpu:{}", g.pci_bdf))
+        .collect()
+}
+
 impl GpuBackend {
+    /// Take the current GPU list (DEC-515). The engine calls this once at the
+    /// start of a tick, so the skip list and the writes of one tick judge a
+    /// card by the same view. Costs one momentary read lock when nothing changed.
+    pub(crate) fn refresh_cards(&mut self) {
+        let cards = self.inventory.snapshot();
+        if Arc::ptr_eq(&cards, &self.cards) {
+            return;
+        }
+        let writable = pmfw_fan_ids(&cards);
+        for fan_id in writable.difference(&self.pmfw_fan_ids) {
+            log::info!("Profile engine can now control GPU fan {fan_id}, found after startup");
+        }
+        self.pmfw_fan_ids = writable;
+        self.cards = cards;
+    }
+
     /// The `amd_gpu:` members this backend can deliver to, for the engine's
     /// `backend_unavailable` classification (`GPU-a`). A member outside it — a
     /// card with no PMFW `fan_curve`, or one not on this machine — is skipped by
@@ -2188,7 +2215,7 @@ impl GpuBackend {
             let Some(bdf) = cmd.member_id.strip_prefix("amd_gpu:") else {
                 continue;
             };
-            let Some(gpu) = self.gpu_infos.iter().find(|g| g.pci_bdf == bdf) else {
+            let Some(gpu) = self.cards.amd.iter().find(|g| g.pci_bdf == bdf) else {
                 continue;
             };
             let Some(ref curve_path) = gpu.fan_curve_path else {
@@ -3750,7 +3777,10 @@ mod tests {
 
         let cache = Arc::new(StateCache::new());
         cache.set_gpu_fan_commanded_pct("amd_gpu:0000:03:00.0", 20);
-        let mut be = GpuBackend::new(cache, Arc::new(vec![gpu]));
+        let mut be = GpuBackend::new(
+            cache,
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
+        );
 
         let started = std::time::Instant::now();
         be.apply(&[cmd("amd_gpu:0000:03:00.0", "amd_gpu", 90)])
@@ -3839,7 +3869,10 @@ mod tests {
         let (mut gpu, _) = fake_gpu(&dir);
         gpu.fan_curve_path = Some(fifo.clone());
         let cache = Arc::new(StateCache::new());
-        let mut be = GpuBackend::new(cache.clone(), Arc::new(vec![gpu]));
+        let mut be = GpuBackend::new(
+            cache.clone(),
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
+        );
 
         // Tick 1: wedges. Nothing has completed, so this is honestly stalled.
         cache.set_gpu_fan_commanded_pct("amd_gpu:0000:03:00.0", 20);
@@ -3906,7 +3939,10 @@ mod tests {
         let (gpu, curve_path) = fake_gpu(&dir);
         let cache = Arc::new(StateCache::new());
         cache.set_gpu_fan_commanded_pct("amd_gpu:0000:03:00.0", 20);
-        let mut be = GpuBackend::new(cache.clone(), Arc::new(vec![gpu]));
+        let mut be = GpuBackend::new(
+            cache.clone(),
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
+        );
 
         // Someone else — a verify, a reset — holds the write lock.
         let _held = cache.lock_gpu_writes().await;
@@ -3933,7 +3969,10 @@ mod tests {
         let (gpu, curve_path) = fake_gpu(&dir);
         let cache = Arc::new(StateCache::new());
         cache.set_gpu_fan_commanded_pct("amd_gpu:0000:03:00.0", 60);
-        let mut be = GpuBackend::new(cache.clone(), Arc::new(vec![gpu]));
+        let mut be = GpuBackend::new(
+            cache.clone(),
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
+        );
 
         // delta 4 < 5 → suppressed (DEC-131).
         be.apply(&[cmd("amd_gpu:0000:03:00.0", "amd_gpu", 64)])
@@ -3961,7 +4000,10 @@ mod tests {
         let bad_path = dir.path().join("missing").join("fan_curve");
         gpu.fan_curve_path = Some(bad_path);
         let cache = Arc::new(StateCache::new());
-        let mut be = GpuBackend::new(cache, Arc::new(vec![gpu.clone()]));
+        let mut be = GpuBackend::new(
+            cache,
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu.clone()]),
+        );
 
         be.apply(&[cmd("amd_gpu:0000:03:00.0", "amd_gpu", 70)])
             .await;
@@ -3978,7 +4020,10 @@ mod tests {
         let mut gpu_ok = gpu;
         gpu_ok.fan_curve_path = Some(curve_path);
         let cache = Arc::new(StateCache::new());
-        let mut be = GpuBackend::new(cache, Arc::new(vec![gpu_ok]));
+        let mut be = GpuBackend::new(
+            cache,
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu_ok]),
+        );
         be.apply(&[cmd("amd_gpu:0000:03:00.0", "amd_gpu", 70)])
             .await;
         assert_eq!(be.fail_cache_len(), 0);
@@ -4011,7 +4056,11 @@ mod tests {
         let curve_path = sub.join("fan_curve");
         gpu.fan_curve_path = Some(curve_path.clone());
         let cache = Arc::new(StateCache::new());
-        let mut be = GpuBackend::with_clock(cache, Arc::new(vec![gpu]), clock.clone());
+        let mut be = GpuBackend::with_clock(
+            cache,
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
+            clock.clone(),
+        );
 
         // t=0: write fails (parent dir missing) → cached.
         be.apply(&[cmd("amd_gpu:0000:03:00.0", "amd_gpu", 70)])
@@ -4066,7 +4115,11 @@ mod tests {
     ) -> (GpuBackend, Arc<StateCache>, std::path::PathBuf) {
         let (gpu, curve_path) = fake_gpu(dir);
         let cache = Arc::new(StateCache::new());
-        let mut be = GpuBackend::with_clock(cache.clone(), Arc::new(vec![gpu]), clock);
+        let mut be = GpuBackend::with_clock(
+            cache.clone(),
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
+            clock,
+        );
         be.apply(&[cmd(GPU_FAN, "amd_gpu", 70)]).await;
         assert!(
             cache.gpu_handback().is_taken(GPU_FAN),
@@ -5109,7 +5162,10 @@ mod tests {
         let (gpu, curve_path) = fake_gpu(&dir);
         let cache = Arc::new(StateCache::new());
         let _ = cache.relinquish_gpu_fan("amd_gpu:0000:03:00.0");
-        let mut be = GpuBackend::new(cache.clone(), Arc::new(vec![gpu]));
+        let mut be = GpuBackend::new(
+            cache.clone(),
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
+        );
 
         be.apply(&[cmd("amd_gpu:0000:03:00.0", "amd_gpu", 70)])
             .await;
@@ -7596,7 +7652,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (gpu, curve_path) = fake_gpu(&dir);
         let cache = Arc::new(StateCache::new());
-        let mut be = GpuBackend::new(cache.clone(), Arc::new(vec![gpu]));
+        let mut be = GpuBackend::new(
+            cache.clone(),
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
+        );
 
         let held = cache.lock_gpu_writes().await;
 
@@ -7636,7 +7695,10 @@ mod tests {
         let verify_epoch = cache
             .try_begin_verify(std::time::Duration::from_secs(30))
             .expect("free slot");
-        let mut be = GpuBackend::new(cache.clone(), Arc::new(vec![gpu]));
+        let mut be = GpuBackend::new(
+            cache.clone(),
+            crate::hwmon::gpu_inventory::GpuInventory::with_amd(vec![gpu]),
+        );
 
         be.apply(&[cmd("amd_gpu:0000:03:00.0", "amd_gpu", 70)])
             .await;

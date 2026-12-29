@@ -32,6 +32,7 @@ use crate::health::state::{
     OpenFanState,
 };
 use crate::hwmon::gpu_detect::AmdGpuInfo;
+use crate::hwmon::gpu_inventory::GpuInventory;
 use crate::hwmon::intel_gpu_detect::IntelGpuInfo;
 use crate::hwmon::inventory::FanInputDescriptor;
 use crate::hwmon::nouveau_detect::NouveauGpuInfo;
@@ -115,7 +116,8 @@ fn derive_aio_state(sensors: &[CachedSensorReading], now: Instant) -> Option<Aio
 /// work touches only `temp*_input` value files. Re-discovery (which
 /// re-reads labels, types, and the DEC-117 threshold/alarm snapshot) runs
 /// only on explicit triggers:
-/// 1. `sensor_rescan` flag — set by `POST /hwmon/rescan`;
+/// 1. `sensor_rescan` flag — set by `POST /hwmon/rescan`, and by the GPU watch
+///    when it finds a card (DEC-515);
 /// 2. a cached descriptor failing value-reads for
 ///    `SENSOR_READ_FAIL_REDISCOVER_STREAK` consecutive ticks (device
 ///    unbound mid-session);
@@ -134,10 +136,8 @@ pub async fn hwmon_poll_loop(
     cache: Arc<StateCache>,
     history: Arc<crate::health::history::HistoryRing>,
     headers: Vec<crate::hwmon::pwm_discovery::PwmHeaderDescriptor>,
-    gpu_infos: Vec<AmdGpuInfo>,
-    intel_gpu_infos: Vec<IntelGpuInfo>,
-    nouveau_gpu_infos: Vec<NouveauGpuInfo>,
-    nvml_backend: Arc<dyn NvmlBackend>,
+    // DEC-515: read afresh each tick, so a card found after startup is polled.
+    gpus: Arc<GpuInventory>,
     hwmon_root: &Path,
     // DEC-294: injectable for the same reason `hwmon_root` is. The vendor gates
     // the bogus-sensor demotion, so a test that read the host's own DMI would
@@ -172,9 +172,6 @@ pub async fn hwmon_poll_loop(
     let board_vendor = crate::hwmon::chip_db::read_board_info_from(dmi_root).vendor;
     let hwmon_root = hwmon_root.to_path_buf();
     let headers = Arc::new(headers);
-    let gpu_infos = Arc::new(gpu_infos);
-    let intel_gpu_infos = Arc::new(intel_gpu_infos);
-    let nouveau_gpu_infos = Arc::new(nouveau_gpu_infos);
     let mut tick = tokio::time::interval(interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -271,7 +268,9 @@ pub async fn hwmon_poll_loop(
                 let needs_discovery =
                     !discovered_once || rescan_requested || wants_rediscovery || cpu_temp_missing;
                 if rescan_requested {
-                    log::info!("Sensor descriptor refresh requested via /hwmon/rescan");
+                    log::info!(
+                        "Sensor descriptor refresh requested (a rescan, or a newly found GPU)"
+                    );
                 } else if wants_rediscovery && discovered_once {
                     log::warn!(
                         "Re-discovering sensors after persistent read failures on {:?}",
@@ -283,10 +282,7 @@ pub async fn hwmon_poll_loop(
                 let root = hwmon_root.clone();
                 let vendor = board_vendor.clone();
                 let hdrs = headers.clone();
-                let gpus = gpu_infos.clone();
-                let intel_gpus = intel_gpu_infos.clone();
-                let nouveau_gpus = nouveau_gpu_infos.clone();
-                let nvml = nvml_backend.clone();
+                let gpus = gpus.snapshot();
                 let descs = descriptors.clone();
                 tokio::task::spawn_blocking(move || {
                     // NVIDIA NVML telemetry (opt-in, read-only, DEC-204): GPU temps merge
@@ -307,7 +303,7 @@ pub async fn hwmon_poll_loop(
                     // outstanding handle is re-awaited rather than re-spawned. So a
                     // stall here no longer stalls the LOOP — readings simply age out
                     // and the freshness filters act on that.
-                    let (nvml_temps, nvml_fans) = read_nvml_states(&*nvml);
+                    let (nvml_temps, nvml_fans) = read_nvml_states(&*gpus.nvml);
                     // Sensor leg: full discovery only when triggered; otherwise the
                     // hot path reads each cached descriptor's temp*_input file only.
                     // The read returns successes *and* failures (DEC-193) — the loop owns
@@ -329,13 +325,13 @@ pub async fn hwmon_poll_loop(
                     // AMD + Intel + NVIDIA discrete GPU fans share the cache `gpu_fans`
                     // map, distinguished by their ID prefix (`amd_gpu:` / `intel_gpu:` /
                     // `nvidia_gpu:`). Intel + nouveau + NVML are read-only (last_commanded_pct None).
-                    let mut gpu_fan_states: Vec<AmdGpuFanState> = read_gpu_fan_states(&gpus);
-                    gpu_fan_states.extend(read_intel_fan_states(&intel_gpus));
+                    let mut gpu_fan_states: Vec<AmdGpuFanState> = read_gpu_fan_states(&gpus.amd);
+                    gpu_fan_states.extend(read_intel_fan_states(&gpus.intel));
                     // nouveau and NVML both mint `nvidia_gpu:<BDF>` ids, but they can
                     // never collide for the same BDF: nouveau (open) and the proprietary
                     // driver that provides libnvidia-ml are mutually exclusive kernel
                     // modules per GPU, so each BDF is produced by at most one of the two.
-                    gpu_fan_states.extend(read_nouveau_fan_states(&nouveau_gpus));
+                    gpu_fan_states.extend(read_nouveau_fan_states(&gpus.nouveau));
                     gpu_fan_states.extend(nvml_fans);
                     (sensors, fan_states, gpu_fan_states)
                 })
@@ -2361,20 +2357,24 @@ mod tests {
         root: std::path::PathBuf,
         dmi_root: std::path::PathBuf,
     ) -> PollHarness {
-        spawn_poll_loop_full(root, dmi_root, Arc::new(crate::hwmon::nvml::DisabledNvml))
+        spawn_poll_loop_full(root, dmi_root, Default::default())
     }
 
     fn spawn_poll_loop_with_nvml(
         root: std::path::PathBuf,
         nvml: Arc<dyn crate::hwmon::nvml::NvmlBackend>,
     ) -> PollHarness {
-        spawn_poll_loop_full(root, no_dmi(), nvml)
+        let gpus = GpuInventory::with_set(crate::hwmon::gpu_inventory::GpuSet {
+            nvml,
+            ..Default::default()
+        });
+        spawn_poll_loop_full(root, no_dmi(), gpus)
     }
 
     fn spawn_poll_loop_full(
         root: std::path::PathBuf,
         dmi_root: std::path::PathBuf,
-        nvml: Arc<dyn crate::hwmon::nvml::NvmlBackend>,
+        gpus: Arc<GpuInventory>,
     ) -> PollHarness {
         let cache = Arc::new(StateCache::new());
         let rescan = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2386,10 +2386,7 @@ mod tests {
                 cache2,
                 history,
                 Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                nvml,
+                gpus,
                 &root,
                 &dmi_root,
                 Duration::from_secs(1),
@@ -2404,6 +2401,54 @@ mod tests {
             shutdown_tx,
             handle,
         }
+    }
+
+    /// DEC-515: a card that registers after the poller started. Its fan comes
+    /// from the shared inventory and its temperature from sensor rediscovery,
+    /// which the GPU watch asks for; the CPU sensor is present throughout, so
+    /// the poller's own missing-CPU rediscovery cannot find it instead.
+    #[tokio::test]
+    async fn a_card_that_registers_after_startup_is_polled() {
+        const CARD: &str = "0000:03:00.0";
+        let tree = crate::hwmon::gpu_inventory::test_tree::Tree::new();
+        write_k10temp(&tree.hwmon, 55.0);
+        let gpus = Arc::new(GpuInventory::default());
+        let h = spawn_poll_loop_full(tree.hwmon.clone(), no_dmi(), gpus.clone());
+        let (hwmon, pci) = (tree.hwmon.clone(), tree.pci.clone());
+        let (inventory, rescan, stop) = (gpus.clone(), h.rescan.clone(), h.shutdown_tx.subscribe());
+        tokio::spawn(async move {
+            crate::hwmon::gpu_inventory::gpu_watch_loop(
+                inventory, &hwmon, &pci, None, rescan, stop,
+            )
+            .await;
+        });
+        let gpu_temp = |cache: &StateCache| {
+            cache
+                .sensors_snapshot()
+                .values()
+                .any(|s| s.source == DeviceLabel::AmdGpu)
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !h.cache.sensors_snapshot().is_empty() && !gpu_temp(&h.cache),
+            "precondition: the poller runs without the card"
+        );
+
+        tree.bind(CARD, "amdgpu");
+        tree.add_hwmon("hwmon7", CARD, "amdgpu");
+        gpus.request_scan();
+        let fan = format!("amd_gpu:{CARD}");
+        let mut polled = false;
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            polled = gpu_temp(&h.cache) && h.cache.gpu_fans_snapshot().contains_key(&fan);
+            if polled {
+                break;
+            }
+        }
+        let _ = h.shutdown_tx.send(true);
+        let _ = h.handle.await;
+        assert!(polled, "the late card's temperature and fan must be read");
     }
 
     /// An NVML backend whose blocking read parks until released.
@@ -2758,10 +2803,7 @@ mod tests {
                 cache2,
                 history,
                 Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Arc::new(crate::hwmon::nvml::DisabledNvml),
+                Default::default(),
                 &root,
                 &no_dmi(),
                 Duration::from_secs(4),

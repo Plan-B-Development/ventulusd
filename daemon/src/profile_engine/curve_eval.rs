@@ -445,6 +445,42 @@ pub(crate) fn skip_reason(curve: &crate::profile::CurveConfig) -> SkipReason {
     }
 }
 
+/// The sensors `curve_id` reads, directly or through a Mix, that have no usable
+/// reading in `sensors` — what a client names when a control is skipped
+/// (DEC-515). Sorted, each once. Empty for a Sync, whose target control is
+/// listed itself, and for a curve that does not exist.
+pub(crate) fn missing_sensors(
+    curve_id: &str,
+    profile: &DaemonProfile,
+    sensors: &HashMap<String, CachedSensorReading>,
+    quarantined: &[String],
+) -> Vec<String> {
+    let mut visited = HashSet::new();
+    let mut to_visit = vec![curve_id];
+    let mut missing = std::collections::BTreeSet::new();
+    // Each curve once, so a dependency cycle ends.
+    while let Some(id) = to_visit.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let Some(curve) = profile.curves.iter().find(|c| c.id == id) else {
+            continue;
+        };
+        match curve.curve_type.as_str() {
+            "mix" => to_visit.extend(curve.mix_curve_ids.iter().map(String::as_str)),
+            "sync" | "flat" => {}
+            _ => {
+                if !curve.sensor_id.is_empty()
+                    && curve_sensor(sensors, &curve.sensor_id, quarantined).is_none()
+                {
+                    missing.insert(curve.sensor_id.clone());
+                }
+            }
+        }
+    }
+    missing.into_iter().collect()
+}
+
 /// The control id a Sync-driven control depends on, else None.
 pub(crate) fn sync_dependency<'a>(
     control: &'a LogicalControl,

@@ -48,7 +48,7 @@ use super::util::read_sysfs_string;
 const PCI_CLASS_VGA: u32 = 0x030000;
 
 /// Detected Intel discrete GPU with stable identity and read-only fan state.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntelGpuInfo {
     /// PCI Bus:Device.Function address (e.g. `0000:03:00.0`). Stable across reboots.
     pub pci_bdf: String,
@@ -136,17 +136,20 @@ pub fn detect_intel_gpus(hwmon_root: &Path) -> Vec<IntelGpuInfo> {
         }
     }
 
-    // Sort: GPUs with a fan interface first, then discrete, then by PCI BDF —
-    // mirrors the AMD ordering so `select_primary_intel_gpu` prefers the most
-    // useful card.
+    sort_by_preference(&mut gpus);
+    gpus
+}
+
+/// GPUs with a fan interface first, then discrete, then by PCI BDF — mirrors
+/// the AMD ordering so [`select_primary_intel_gpu`] prefers the most useful
+/// card.
+pub(crate) fn sort_by_preference(gpus: &mut [IntelGpuInfo]) {
     gpus.sort_by(|a, b| {
         b.has_fan_rpm
             .cmp(&a.has_fan_rpm)
             .then(b.is_discrete.cmp(&a.is_discrete))
             .then(a.pci_bdf.cmp(&b.pci_bdf))
     });
-
-    gpus
 }
 
 /// Attempt to detect an Intel discrete GPU from a single hwmon directory.
@@ -175,13 +178,6 @@ fn detect_single_gpu(hwmon_dir: &Path) -> Option<IntelGpuInfo> {
     let has_fan_rpm = hwmon_dir.join("fan1_input").exists();
 
     let pwm_exposed = hwmon_dir.join("pwm1").exists();
-    if pwm_exposed {
-        // Once per detection, which runs at startup.
-        log::info!(
-            "Intel GPU {pci_bdf} ({driver}) exposes a fan-control interface; Ventulus does not \
-             use it and never drives a GPU fan through hwmon (DEC-508)"
-        );
-    }
 
     Some(IntelGpuInfo {
         pci_bdf,

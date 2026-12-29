@@ -2,9 +2,8 @@
 //!
 //! NVIDIA is served by two mutually-exclusive per-GPU drivers — the open
 //! `nouveau` (hwmon) leg and the proprietary NVML leg. This module folds both
-//! into one [`NvidiaGpuIdentity`] list, gathered once at startup, that the
-//! `/capabilities` + `/diagnostics/hardware` handlers read (mirroring the
-//! AMD/Intel `*_gpus` AppState fields). Read-only: NVIDIA fans are never driven.
+//! into one [`NvidiaGpuIdentity`] list, kept in the GPU inventory (DEC-515), that
+//! the `/capabilities` + `/diagnostics/hardware` handlers read. Read-only: NVIDIA fans are never driven.
 
 use crate::hwmon::nouveau_detect::NouveauGpuInfo;
 use crate::hwmon::nvml::{NvmlBackend, NvmlDeviceIdentity};
@@ -72,8 +71,7 @@ impl NvidiaGpuIdentity {
     }
 }
 
-/// Gather the unified NVIDIA GPU identity list from both driver legs, once at
-/// startup. nouveau and NVML are mutually exclusive per GPU (they cannot both
+/// Gather the unified NVIDIA GPU identity list from both driver legs. nouveau and NVML are mutually exclusive per GPU (they cannot both
 /// bind the same card), so a given BDF appears at most once. Sorted by BDF for
 /// a deterministic primary selection.
 pub fn gather_nvidia_gpus(

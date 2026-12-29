@@ -194,6 +194,15 @@ pub struct StatusResponse {
     /// Omitted otherwise, and while an update runs (additive).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub openfan_silent_board: Option<OpenFanSilentBoardEntry>,
+    /// Goes up each time the detected GPUs change: a card found after startup,
+    /// or one that gained its fan curve (DEC-515). A client that sees a new value
+    /// re-reads `/capabilities` and `/diagnostics/hardware`. Compare for change
+    /// only; it starts again when the daemon restarts.
+    pub gpu_inventory_revision: u64,
+    /// Cards with a driver bound that the daemon has not detected. Omitted when
+    /// none (additive).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub undetected_gpus: Vec<UndetectedGpuEntry>,
 }
 
 /// `status.openfan_silent_board` (DEC-484).
@@ -289,8 +298,26 @@ pub struct SkippedControlEntry {
     /// so it can be styled and localised there; the daemon's own sentence goes
     /// to the journal. Adding a token is additive; renaming one is breaking.
     pub reason: String,
+    /// The sensor ids its curve reads, directly or through a Mix, that had no
+    /// reading when the control was listed (DEC-515). Omitted when there are
+    /// none, as for a curve that is missing or fans that cannot be written.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing_sensors: Vec<String>,
     /// Milliseconds since the control was first listed as skipped.
     pub skipped_for_ms: u64,
+}
+
+/// A graphics card whose driver is bound but which the daemon has not detected
+/// (DEC-515): its temperatures and fan are unavailable. Reported once it has
+/// lasted longer than a driver needs to start, and for `amdgpu` only, plus
+/// `nvidia` while NVML telemetry is on; other drivers register nothing for some
+/// cards, so their silence means nothing.
+#[derive(Debug, Clone, Serialize)]
+pub struct UndetectedGpuEntry {
+    pub pci_bdf: String,
+    /// The bound kernel driver: `"amdgpu"` or `"nvidia"`.
+    pub driver: String,
+    pub undetected_for_ms: u64,
 }
 
 /// One control's applied output on the `/status` poll surface (277-k).
@@ -4188,11 +4215,21 @@ mod tests {
             control_id: "ctl2".into(),
             control_name: "Case".into(),
             reason: "sensor_unavailable".into(),
+            missing_sensors: vec!["hwmon:amdgpu:0000:03:00.0:edge".into()],
             skipped_for_ms: 3_000,
         };
         expect(
             &serde_json::to_value(&skipped).unwrap(),
             "SkippedControlEntry",
+        );
+        let undetected = UndetectedGpuEntry {
+            pci_bdf: "0000:03:00.0".into(),
+            driver: "amdgpu".into(),
+            undetected_for_ms: 30_000,
+        };
+        expect(
+            &serde_json::to_value(&undetected).unwrap(),
+            "UndetectedGpuEntry",
         );
         let output = ControlOutputEntry {
             control_id: "ctl1".into(),
@@ -4254,6 +4291,8 @@ mod tests {
             openfan_link: Some("connected".into()),
             openfan_maintenance: Some(summary),
             openfan_silent_board: Some(silent_entry),
+            gpu_inventory_revision: 1,
+            undetected_gpus: vec![undetected],
         };
         expect(&serde_json::to_value(&status).unwrap(), "StatusResponse");
         let thermal = ThermalSafetyInfo {
@@ -4525,6 +4564,8 @@ mod tests {
             openfan_link: None,
             openfan_maintenance: None,
             openfan_silent_board: None,
+            gpu_inventory_revision: 1,
+            undetected_gpus: Vec::new(),
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["api_version"], 1);
@@ -4593,6 +4634,8 @@ mod tests {
             openfan_link: None,
             openfan_maintenance: None,
             openfan_silent_board: None,
+            gpu_inventory_revision: 1,
+            undetected_gpus: Vec::new(),
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["readiness"]["overall"], "warning");
@@ -4635,6 +4678,8 @@ mod tests {
             openfan_link: None,
             openfan_maintenance: None,
             openfan_silent_board: None,
+            gpu_inventory_revision: 1,
+            undetected_gpus: Vec::new(),
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert!(
@@ -4661,6 +4706,7 @@ mod tests {
                 control_id: "ctl-front".into(),
                 control_name: "Front intake".into(),
                 reason: "mix_unresolvable".into(),
+                missing_sensors: Vec::new(),
                 skipped_for_ms: 9000,
             }],
             control_outputs: Vec::new(),
@@ -4677,6 +4723,8 @@ mod tests {
             openfan_link: None,
             openfan_maintenance: None,
             openfan_silent_board: None,
+            gpu_inventory_revision: 1,
+            undetected_gpus: Vec::new(),
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["skipped_controls"][0]["control_id"], "ctl-front");
@@ -4719,6 +4767,8 @@ mod tests {
             openfan_link: None,
             openfan_maintenance: None,
             openfan_silent_board: None,
+            gpu_inventory_revision: 1,
+            undetected_gpus: Vec::new(),
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(

@@ -2101,7 +2101,9 @@
         "advisories",
         "openfan_link",
         "openfan_maintenance",
-        "openfan_silent_board"
+        "openfan_silent_board",
+        "gpu_inventory_revision",
+        "undetected_gpus"
       ],
       "must_be_read": [
         "daemon_version",
@@ -2126,7 +2128,9 @@
         "advisories",
         "openfan_link",
         "openfan_maintenance",
-        "openfan_silent_board"
+        "openfan_silent_board",
+        "gpu_inventory_revision",
+        "undetected_gpus"
       ],
       "note": "Enrolled by the 2026-10-08 GUI-daemon interop audit, batch 7: the status half of /poll had no shared pin.",
       "not_assertable": {
@@ -2209,15 +2213,38 @@
         "control_id",
         "control_name",
         "reason",
+        "missing_sensors",
         "skipped_for_ms"
       ],
       "must_be_read": [
         "control_id",
         "control_name",
         "reason",
+        "missing_sensors",
         "skipped_for_ms"
       ],
       "note": "Enrolled by the 2026-10-08 GUI-daemon interop audit, batch 7: the status half of /poll had no shared pin."
+    },
+    {
+      "daemon": "UndetectedGpuEntry",
+      "gui": "UndetectedGpu",
+      "endpoints": [
+        "GET /status .undetected_gpus[]",
+        "GET /poll .status.undetected_gpus[]"
+      ],
+      "fields": [
+        "pci_bdf",
+        "driver",
+        "undetected_for_ms"
+      ],
+      "must_be_read": [
+        "pci_bdf",
+        "driver"
+      ],
+      "inert": {
+        "undetected_for_ms": "parsed and never read: the alert ledger timestamps its own occurrence (DEC-282), so a second clock would only disagree with it"
+      },
+      "note": "Enrolled by DEC-515: a card whose driver is bound but which the daemon has not detected. The GUI raises a warning-level alert per entry (services/control_watch.py::undetected_gpu_alert)."
     },
     {
       "daemon": "ControlOutputEntry",
