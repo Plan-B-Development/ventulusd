@@ -5,6 +5,14 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The journal no longer fills with false warnings about a Wi-Fi card.** While the GUI was open, the
+  daemon logged two "Skipping … No such file or directory" warnings every 5 minutes for a Wi-Fi
+  card's temperature sensor, which systemd hides from the service. A sensor chip the daemon cannot
+  see is now named once per sensor scan, at info level, as having no visible device. A chip that is
+  there but cannot be read is still a warning.
+
 ## [5.10.0] — 2026-12-29
 
 Pairs with `ventulus` >= v2.23.0; ventulus 6.5.0 is the matching GUI release, and shows the new

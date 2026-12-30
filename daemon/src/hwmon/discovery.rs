@@ -442,7 +442,10 @@ pub fn discover_sensors_reporting_skips(
                     );
                     unreadable_dirs.push(hwmon_dir.clone());
                 } else {
-                    log::info!("Skipping {} (removed during scan)", hwmon_dir.display());
+                    log::info!(
+                        "Skipping {}: no device is visible behind this link",
+                        hwmon_dir.display()
+                    );
                 }
             }
         }

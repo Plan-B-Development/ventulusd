@@ -142,9 +142,7 @@ pub fn discover_pwm_headers(
     for hwmon_dir in hwmon_dirs {
         match discover_device_pwm(&hwmon_dir, board) {
             Ok(headers) => descriptors.extend(headers),
-            Err(e) => {
-                log::warn!("Skipping PWM discovery for {}: {e}", hwmon_dir.display());
-            }
+            Err(e) => log_skipped_chip("PWM discovery", &hwmon_dir, &e),
         }
     }
 
@@ -357,7 +355,7 @@ fn resolve_device_id(hwmon_dir: &Path) -> String {
     }
 }
 
-use super::util::{device_id_from_path, read_sysfs_string};
+use super::util::{device_id_from_path, log_skipped_chip, read_sysfs_string};
 
 #[cfg(test)]
 mod tests {

@@ -52,6 +52,25 @@ pub fn read_sysfs_string(path: &Path) -> Result<String, HwmonError> {
     })
 }
 
+/// Log that `walk` skipped the chip at `hwmon_dir` because of `error`.
+///
+/// `/sys/class/hwmon/hwmonN` is a link, and one that leads nowhere is not a
+/// fault: a Wi-Fi card's points into `ieee80211/`, which sysfs hides from a
+/// service with its own network namespace (the unit's `PrivateNetwork=true`),
+/// and a removed chip looks the same. Only a chip that is there and does not
+/// read is worth a warning.
+///
+/// Call it after the failure, so that a chip unplugged during the walk counts as
+/// gone. A link that cannot be checked at all still warns.
+pub(super) fn log_skipped_chip(walk: &str, hwmon_dir: &Path, error: &HwmonError) {
+    let dir = hwmon_dir.display();
+    if matches!(hwmon_dir.try_exists(), Ok(false)) {
+        log::debug!("Skipping {walk} for {dir}: no device is visible behind this link");
+    } else {
+        log::warn!("Skipping {walk} for {dir}: {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

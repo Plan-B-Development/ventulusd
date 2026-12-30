@@ -56,7 +56,7 @@ use std::path::{Path, PathBuf};
 use crate::error::HwmonError;
 
 use super::board_catalogue::BoardRail;
-use super::util::{device_id_from_path, read_sysfs_string};
+use super::util::{device_id_from_path, log_skipped_chip, read_sysfs_string};
 
 /// A discovered board voltage rail: one hwmon `inN_input` channel.
 #[derive(Debug, Clone, PartialEq)]
@@ -140,12 +140,7 @@ pub fn discover_voltages(hwmon_root: &Path) -> Result<Vec<VoltageDescriptor>, Hw
     for hwmon_dir in hwmon_dirs {
         match discover_device_voltages(&hwmon_dir) {
             Ok(rails) => descriptors.extend(rails),
-            Err(e) => {
-                log::warn!(
-                    "Skipping voltage discovery for {}: {e}",
-                    hwmon_dir.display()
-                );
-            }
+            Err(e) => log_skipped_chip("voltage discovery", &hwmon_dir, &e),
         }
     }
 

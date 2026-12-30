@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::HwmonError;
 
-use super::util::{device_id_from_path, read_sysfs_string};
+use super::util::{device_id_from_path, log_skipped_chip, read_sysfs_string};
 
 /// A monitor-only fan tachometer: an hwmon `fanN_input` with no matching
 /// `pwmN` control, or on a chip whose numbers pair nothing
@@ -75,12 +75,7 @@ pub fn discover_monitor_only_fans(
     for hwmon_dir in hwmon_dirs {
         match discover_device_monitor_only_fans(&hwmon_dir) {
             Ok(fans) => descriptors.extend(fans),
-            Err(e) => {
-                log::warn!(
-                    "Skipping monitor-only fan discovery for {}: {e}",
-                    hwmon_dir.display()
-                );
-            }
+            Err(e) => log_skipped_chip("monitor-only fan discovery", &hwmon_dir, &e),
         }
     }
 
