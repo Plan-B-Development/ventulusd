@@ -5,6 +5,10 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+## [5.10.1] — 2026-12-30
+
+Pairs with `ventulus` >= v2.23.0; ventulus 6.5.1 is the matching GUI release.
+
 ### Fixed
 
 - **The journal no longer fills with false warnings about a Wi-Fi card.** While the GUI was open, the
