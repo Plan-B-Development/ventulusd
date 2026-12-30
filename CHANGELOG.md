@@ -17,6 +17,12 @@ Pairs with `ventulus` >= v2.23.0; ventulus 6.5.1 is the matching GUI release.
   see is now named once per sensor scan, at info level, as having no visible device. A chip that is
   there but cannot be read is still a warning.
 
+### Security
+
+- **Another program on the desktop bus can no longer cut the tray off, crash it or make it use up
+  memory with one message** (RUSTSEC-2026-0740 and RUSTSEC-2026-0741: `zbus` 5.19.1 → 5.19.2,
+  `zvariant` 5.15.0 → 5.15.2). The daemon does not use those libraries.
+
 ## [5.10.0] — 2026-12-29
 
 Pairs with `ventulus` >= v2.23.0; ventulus 6.5.0 is the matching GUI release, and shows the new
