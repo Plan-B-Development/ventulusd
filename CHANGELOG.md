@@ -5,6 +5,10 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+## [5.11.0] — 2027-01-01
+
+Pairs with `ventulus` >= v2.23.0; ventulus 6.6.0 is the matching GUI release.
+
 ### Added
 
 - **Linux 7.5 driver knowledge.** On kernel 7.5 or later the daemon names the kernel's own `nct6683`

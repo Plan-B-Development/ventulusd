@@ -1317,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "ventulus-tray"
-version = "5.10.1"
+version = "5.11.0"
 dependencies = [
  "env_logger",
  "ksni",
@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "ventulusd"
-version = "5.10.1"
+version = "5.11.0"
 dependencies = [
  "axum",
  "bytes",
