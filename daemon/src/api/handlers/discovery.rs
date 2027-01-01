@@ -1017,10 +1017,11 @@ pub fn prune_store_to_live(
     live_header_ids: &[String],
 ) -> ControlPathStore {
     let mut next = store.clone();
-    let dropped = next.prune_to_live(live_header_ids);
-    if dropped > 0 {
+    let changed = next.prune_to_live(live_header_ids);
+    if changed > 0 {
         log::info!(
-            "control-path store: dropped {dropped} record(s) whose header is no longer present"
+            "control-path store: {changed} record(s) moved with their header or dropped because \
+             it is no longer present"
         );
     }
     next

@@ -185,7 +185,7 @@ fn discover_device_pwm(
         return Ok(Vec::new());
     }
 
-    let device_id = resolve_device_id(hwmon_dir);
+    let device_id = crate::hwmon::device_id::device_id(&chip_name, hwmon_dir);
 
     // Daemon-authoritative AIO hint (per chip, not per channel). NZXT Kraken /
     // Aquacomputer pumps + radiator fans flow through the normal hwmon path;
@@ -348,27 +348,7 @@ fn build_stable_id(chip_name: &str, device_id: &str, pwm_index: u8, label: &str)
     format!("hwmon:{chip_name}:{device_id}:pwm{pwm_index}:{label}")
 }
 
-/// Resolve the stable device ID from the sysfs device symlink.
-fn resolve_device_id(hwmon_dir: &Path) -> String {
-    let device_link = hwmon_dir.join("device");
-    if device_link.exists() {
-        let resolved = std::fs::read_link(&device_link)
-            .or_else(|_| std::fs::canonicalize(&device_link))
-            .unwrap_or_else(|e| {
-                log::warn!(
-                    "Could not resolve device symlink for {}: {}",
-                    hwmon_dir.display(),
-                    e
-                );
-                std::path::PathBuf::from("unknown")
-            });
-        device_id_from_path(&resolved)
-    } else {
-        "nodev".to_string()
-    }
-}
-
-use super::util::{device_id_from_path, log_skipped_chip, read_sysfs_string, resolve_device};
+use super::util::{log_skipped_chip, read_sysfs_string, resolve_device};
 
 #[cfg(test)]
 mod tests {

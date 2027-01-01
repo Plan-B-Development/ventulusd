@@ -54,8 +54,10 @@ fn build_hwmon_inventory(state: &AppState) -> (StatusCode, Json<serde_json::Valu
     // Persisted user selections (Phase 5): the preferred CPU sensor wins over the
     // auto-pick when present; both selections are echoed under `preferences`.
     let runtime = crate::runtime_config::RuntimeConfig::load_from(&state.runtime_config_path);
-    let preferred_cpu = runtime.preferred_cpu_sensor();
-    let preferred_mb = runtime.preferred_mb_sensor();
+    let live = state.live_ids();
+    let follow = |saved: String| live.sensor(&saved).map(str::to_string).unwrap_or(saved);
+    let preferred_cpu = runtime.preferred_cpu_sensor().map(follow);
+    let preferred_mb = runtime.preferred_mb_sensor().map(follow);
     let default_cpu = build_default_cpu(&classified, preferred_cpu.as_deref());
     let preferences = if preferred_cpu.is_some() || preferred_mb.is_some() {
         Some(InventoryPreferences {
@@ -329,14 +331,16 @@ fn compute_hardware_assessment(state: &AppState) -> crate::hwmon::readiness::Har
     );
 
     // Persisted selections (Phase 5): present iff the stored id is in the live
-    // set — a set-but-absent selection drives the readiness "missing" items.
+    // set, by the rule the id is followed with (DEC-519) — a set-but-absent
+    // selection drives the readiness "missing" items.
+    let live = state.live_ids();
     let runtime = crate::runtime_config::RuntimeConfig::load_from(&state.runtime_config_path);
     let selected_cpu_present = runtime
         .preferred_cpu_sensor()
-        .map(|id| classified.iter().any(|(s, _)| s.id == id));
+        .map(|id| live.sensor(&id).is_some());
     let selected_mb_present = runtime
         .preferred_mb_sensor()
-        .map(|id| classified.iter().any(|(s, _)| s.id == id));
+        .map(|id| live.sensor(&id).is_some());
 
     let inputs = ReadinessInputs {
         cpu_sensor_count,

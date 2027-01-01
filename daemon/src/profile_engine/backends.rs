@@ -2439,6 +2439,7 @@ fn measure_header_facts(
                                 h.role,
                                 h.role_source,
                             )),
+                        profile_pump: false,
                     },
                 )
             })

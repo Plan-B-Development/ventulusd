@@ -379,9 +379,15 @@ fn relocate(
 }
 
 /// Give each freshly discovered header the id the running controller knows the
-/// same output by. A USB cooler's own id changes on a re-plug (`HID-c`), and a
-/// client that saved the new one would name a header nothing drives.
-pub fn adopt_running_ids(found: &mut [PwmHeaderDescriptor], running: &[PwmHeaderDescriptor]) {
+/// same output by. They differ where the device's place cannot be named
+/// ([`device_id`](crate::hwmon::device_id)) or the driver labels the output
+/// differently now, and a client that saved the new one would name a header nothing
+/// drives.
+///
+/// Then add the headers of the controller that were not found, whose device is
+/// away. A client that took them for gone would see one device where the daemon
+/// knows of two identical ones, and move a saved id to it (DEC-519).
+pub fn match_running(found: &mut Vec<PwmHeaderDescriptor>, running: &[PwmHeaderDescriptor]) {
     fn output(h: &PwmHeaderDescriptor) -> Option<(&str, &str, u8)> {
         Some((h.device.as_ref()?.key()?, &h.chip_name, h.pwm_index))
     }
@@ -393,11 +399,17 @@ pub fn adopt_running_ids(found: &mut [PwmHeaderDescriptor], running: &[PwmHeader
                 .or_insert(Some(&h.id));
         }
     }
-    for h in found {
+    for h in found.iter_mut() {
         if let Some(Some(id)) = output(h).and_then(|key| ids.get(&key)) {
             h.id = id.to_string();
         }
     }
+    let away: Vec<_> = running
+        .iter()
+        .filter(|h| !found.iter().any(|f| f.id == h.id))
+        .cloned()
+        .collect();
+    found.extend(away);
 }
 
 #[cfg(test)]
@@ -1003,8 +1015,9 @@ mod tests {
         }
     }
 
-    /// `/hwmon/rescan` names a returned cooler as the daemon does, not by the id
-    /// its new HID counter would give it.
+    /// A returned cooler has the id it had. Where a rescan would still name one
+    /// otherwise, as when its driver labels the output now, `/hwmon/rescan` names
+    /// it as the daemon does.
     #[test]
     fn a_rescan_publishes_the_ids_the_daemon_is_using() {
         let sys = FakeSys::new();
@@ -1012,9 +1025,15 @@ mod tests {
         sys.plug(&usb_cooler(1, "2", 2), 5, "nzxtsmart2", FAN);
         let running = discover_pwm_headers(&sys.class(), &BoardContext::default()).unwrap();
         sys.unplug(&usb_cooler(1, "1", 1), 4);
-        sys.plug(&usb_cooler(1, "1", 9), 4, "nzxtsmart2", FAN);
+        let back = sys.plug(&usb_cooler(1, "1", 9), 4, "nzxtsmart2", FAN);
         sys.plug(CHIP, 7, "it8696", FAN);
 
+        let found = discover_pwm_headers(&sys.class(), &BoardContext::default()).unwrap();
+        for h in &running {
+            assert!(found.iter().any(|f| f.id == h.id), "{} came back", h.id);
+        }
+
+        std::fs::write(back.join("fan1_label"), "FAN 1").unwrap();
         let mut found = discover_pwm_headers(&sys.class(), &BoardContext::default()).unwrap();
         let id_of = |headers: &[PwmHeaderDescriptor], port: &str| {
             let on = format!("/1-{port}/");
@@ -1022,12 +1041,25 @@ mod tests {
             h.id.clone()
         };
         assert_ne!(id_of(&found, "1"), id_of(&running, "1"), "precondition");
-        adopt_running_ids(&mut found, &running);
+        match_running(&mut found, &running);
         assert_eq!(id_of(&found, "1"), id_of(&running, "1"));
         assert_eq!(id_of(&found, "2"), id_of(&running, "2"));
         assert!(
             found.iter().any(|h| h.chip_name == "it8696"),
             "a new one stays"
+        );
+
+        sys.unplug(&usb_cooler(1, "2", 2), 5);
+        let mut found = discover_pwm_headers(&sys.class(), &BoardContext::default()).unwrap();
+        let gone = id_of(&running, "2");
+        assert!(!found.iter().any(|h| h.id == gone), "precondition");
+        match_running(&mut found, &running);
+        let listed = |id: &str| found.iter().filter(|h| h.id == id).count();
+        assert_eq!(listed(&gone), 1, "its device is away, not gone");
+        assert_eq!(
+            listed(&id_of(&running, "1")),
+            1,
+            "and nothing is listed twice"
         );
     }
 

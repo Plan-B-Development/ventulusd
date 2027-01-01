@@ -351,6 +351,74 @@ pub fn role_key(id: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// How protective an assigned role is, for choosing between two spellings of
+/// one header (DEC-442) or two ids of one device (DEC-519): a pump (30% floor,
+/// never stopped), then a CPU fan, then everything else. (`ROLE-b`: an *assigned* CPU-fan role earns no floor — the
+/// floor follows the label, `ROLE-a` — so the rank orders protection intent, not
+/// a floor each role is promised.)
+pub(crate) fn protection_rank(role: HeaderRole) -> u8 {
+    match role {
+        HeaderRole::Pump => 2,
+        HeaderRole::CpuFan => 1,
+        HeaderRole::Unknown
+        | HeaderRole::RadiatorFan
+        | HeaderRole::ChassisFan
+        | HeaderRole::NoFan => 0,
+    }
+}
+
+/// Whether `role`, saved under an id that names nothing live, is one for `header`.
+/// [SAFETY] A pump is for every header the id could mean, any other role for the one
+/// it must mean.
+pub(crate) fn reaches(saved: &str, role: HeaderRole, header: &str, live: &[String]) -> bool {
+    use crate::hwmon::device_id::{may_name, resolve};
+    if role.is_pump() {
+        may_name(saved, header)
+    } else {
+        resolve(saved, live.iter().map(String::as_str), []) == Some(header)
+    }
+}
+
+/// The assignments, with those saved under an id a device no longer has carried
+/// to the headers they mean now (`HID-c`, DEC-519). Every entry stays in the map.
+///
+/// * A header with an assignment of its own keeps it: that is the user's word on
+///   exactly that header.
+/// * [SAFETY] A saved **pump** reaches every header it could mean: both of two
+///   identical coolers, and a cooler on another port. It can only add a floor.
+/// * Any other role reaches the one header it must mean, or none. Where two
+///   arrive at one header the more protective wins.
+/// * An `unknown` saved beside such an entry says "not this one"
+///   ([`RuntimeConfig::assign_header_role`](crate::runtime_config::RuntimeConfig::assign_header_role)):
+///   it stops the entry and is no assignment itself.
+pub fn follow_devices(
+    mut assigned: std::collections::HashMap<String, HeaderRole>,
+    live: &[String],
+) -> std::collections::HashMap<String, HeaderRole> {
+    let stale: Vec<(String, HeaderRole)> = assigned
+        .iter()
+        .filter(|(id, _)| !live.contains(id))
+        .map(|(id, role)| (id.clone(), *role))
+        .collect();
+    for header in live {
+        let meant = stale
+            .iter()
+            .filter(|(id, role)| reaches(id, *role, header, live))
+            .map(|(_, role)| *role)
+            .max_by_key(|role| (protection_rank(*role), role.as_str()));
+        match (assigned.get(header), meant) {
+            (None, Some(role)) => {
+                assigned.insert(header.clone(), role);
+            }
+            (Some(HeaderRole::Unknown), Some(_)) => {
+                assigned.remove(header);
+            }
+            _ => {}
+        }
+    }
+    assigned
+}
+
 /// The role actually in force for a header: the user's assignment if there is
 /// one, otherwise the inferred role. `assigned` is the persisted `runtime.toml`
 /// map, keyed by the header's stable id (which for hwmon is also its fan id).

@@ -154,7 +154,8 @@ pub async fn activate_profile_handler(
     };
 
     // Load and validate
-    let profile = match crate::profile::parse_profile(&content, &profile_path) {
+    let live = state.live_ids();
+    let profile = match crate::profile::parse_profile(&content, &profile_path, &live) {
         Ok(p) => p,
         Err(e) => {
             // Path-bearing read/parse detail to the log only (DEC-173 —
@@ -185,7 +186,7 @@ pub async fn activate_profile_handler(
     let profile_id = profile.id.clone();
     // TS-af / DEC-394: the headers this profile names as pumps, computed from the
     // owned profile before the swap moves it — a pure read, no lock needed.
-    let pump_ids = super::pump_header_ids(&profile);
+    let pump_ids = super::pump_header_ids(&profile, &live.headers);
 
     // FFA-j: the swap and the persist run under the store lock, which a delete
     // holds across its active check and unlink and a deactivation across its own
@@ -525,10 +526,10 @@ pub async fn list_profiles_handler(
 }
 
 /// GET /profiles/{id} — fetch one profile's full document, lossless except
-/// that hwmon ids are canonicalised (DEC-442): a document stored with the it87
-/// v2.0 suffixed chip spelling is served with the ids discovery publishes, so a
-/// client comparing its members against `/hwmon/headers` does not see them as
-/// missing. The file itself is not rewritten.
+/// that hwmon ids are canonicalised (DEC-442) and brought to the ids their devices
+/// have now (DEC-519): a document stored under earlier ones is served with the ids
+/// discovery publishes, so a client comparing its members against `/hwmon/headers`
+/// does not see them as missing. The file itself is not rewritten.
 pub async fn get_profile_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -552,6 +553,7 @@ pub async fn get_profile_handler(
     match found {
         Some(mut value) => {
             crate::profile::canonicalize_profile_document(&mut value);
+            crate::profile::follow_devices(&mut value, &state.live_ids());
             (StatusCode::OK, Json(value))
         }
         None => error_response(
@@ -606,6 +608,8 @@ async fn validate_and_store(
     // place, and the model below is parsed from a reference: a parsed profile
     // body is many times its raw size, so no copy of it is made (DEC-504).
     crate::profile::canonicalize_profile_document(&mut body);
+    // DEC-519: and under the id its device has now.
+    crate::profile::follow_devices(&mut body, &state.live_ids());
 
     // Parse into the model to validate (storage keeps the raw document).
     let profile = match <crate::profile::DaemonProfile as serde::Deserialize>::deserialize(&body) {
@@ -1298,5 +1302,438 @@ mod wiring_tests {
             assert_eq!(status, StatusCode::OK, "{body}");
             assert_eq!(body["profiles"][0]["id"], "mine");
         }
+    }
+
+    // ── HID-c / DEC-519: ids saved before a device was named by its port ────
+
+    use crate::hwmon::device_identity::fake_sys::{usb_cooler, FakeSys};
+    use crate::hwmon::roles::HeaderRole;
+
+    const SAVED: &str = "hwmon:nzxtsmart2:0003:1E71:2007.000A:pwm1:pwm1";
+
+    fn on_port(port: &str) -> String {
+        format!("hwmon:nzxtsmart2:usb-1e71-2007-0000-15-00.0-p{port}-i0:pwm1:pwm1")
+    }
+
+    /// The daemon as it starts with one fan hub on each of `ports`, its roles
+    /// read from `runtime_toml` the way `main.rs` reads them.
+    fn hubs(ports: &[&str], runtime_toml: &str) -> (Arc<AppState>, FakeSys) {
+        crate::api::handlers::hwmon_ctl::tests::temp_state_dir();
+        let sys = FakeSys::new();
+        for (n, port) in ports.iter().enumerate() {
+            let n = n as u32;
+            let files = [("pwm1", "102"), ("pwm1_enable", "1"), ("fan1_input", "900")];
+            sys.plug(&usb_cooler(1, port, n + 1), n, "nzxtsmart2", &files);
+        }
+        let headers = crate::hwmon::pwm_discovery::discover_pwm_headers(
+            &sys.class(),
+            &crate::hwmon::board_catalogue::BoardContext::default(),
+        )
+        .unwrap();
+        let store = sys.root().join("profiles");
+        std::fs::create_dir_all(&store).unwrap();
+        let runtime = sys.root().join("runtime.toml");
+        std::fs::write(&runtime, runtime_toml).unwrap();
+        let mut state = test_state(vec![store], runtime);
+        let inner = Arc::get_mut(&mut state).unwrap();
+        inner.hwmon_controller = Some(crate::api::hwmon_handle::HwmonHandle::new(
+            crate::hwmon::pwm_control::HwmonPwmController::new(
+                headers,
+                crate::hwmon::lease::LeaseManager::new(),
+                Box::new(crate::hwmon::pwm_control::RealSysfsWriter),
+                inner.cache.clone(),
+            ),
+        ));
+        restart(&state);
+        (state, sys)
+    }
+
+    /// Read the saved roles and devices again, as the next start would.
+    fn restart(state: &AppState) {
+        let cfg = crate::runtime_config::RuntimeConfig::load_from(&state.runtime_config_path);
+        *state.header_roles.write() = Arc::new(cfg.header_roles_for(&state.header_ids()));
+        *state.cooling_devices.write() = Arc::new(cfg.cooling_devices());
+    }
+
+    fn document(controls: &[&[(&str, &str)]]) -> serde_json::Value {
+        let controls: Vec<_> = controls
+            .iter()
+            .enumerate()
+            .map(|(n, members)| {
+                let members: Vec<_> = members
+                    .iter()
+                    .map(|(id, label)| {
+                        serde_json::json!({"source": "hwmon", "member_id": id,
+                                           "member_label": label})
+                    })
+                    .collect();
+                serde_json::json!({"id": format!("c{n}"), "name": "c", "mode": "manual",
+                                   "manual_output_pct": 50.0, "minimum_pct": 30.0,
+                                   "members": members})
+            })
+            .collect();
+        serde_json::json!({"id": "mine", "name": "mine", "version": 7,
+            "controls": controls,
+            "curves": [{"id": "k", "name": "k", "type": "flat", "flat_output_pct": 40.0,
+                        "sensor_id": "hwmon:nzxtsmart2:0003:1E71:2007.000A:temp1"}]})
+    }
+
+    fn members(doc: &serde_json::Value, control: usize) -> Vec<(&str, &str)> {
+        doc["controls"][control]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                (
+                    m["member_id"].as_str().unwrap(),
+                    m["member_label"].as_str().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn sensor_on_port_2(state: &AppState) -> String {
+        let id = on_port("2").replace("pwm1:pwm1", "temp1");
+        let mut readings = HashMap::new();
+        readings.insert(
+            id.clone(),
+            crate::health::state::CachedSensorReading {
+                id: id.clone(),
+                kind: crate::hwmon::types::SensorKind::CoolantTemp,
+                label: "temp1".into(),
+                value_c: 30.0,
+                source: crate::health::state::DeviceLabel::Hwmon,
+                updated_at: Instant::now(),
+                rate_c_per_s: None,
+                session_min_c: None,
+                session_max_c: None,
+                chip_name: "nzxtsmart2".into(),
+                temp_type: None,
+                thresholds: None,
+            },
+        );
+        state.cache.update_sensors(readings.into_values().collect());
+        id
+    }
+
+    /// Every way a saved profile comes back: read, stored again, activated, and
+    /// loaded at the next start. The file is only changed by the write.
+    #[tokio::test]
+    async fn a_saved_profile_follows_a_usb_hub_to_its_port() {
+        let (state, sys) = hubs(&["2"], "");
+        let sensor = sensor_on_port_2(&state);
+        let file = sys.root().join("profiles/mine.json");
+        let saved = document(&[&[(SAVED, "Front")]]);
+        std::fs::write(&file, saved.to_string()).unwrap();
+
+        let (status, Json(got)) =
+            get_profile_handler(State(Arc::clone(&state)), Path("mine".into())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(members(&got, 0), [(on_port("2").as_str(), "Front")]);
+        assert_eq!(got["curves"][0]["sensor_id"], sensor.as_str());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), saved.to_string());
+
+        let (status, Json(body)) = activate_profile_handler(
+            State(Arc::clone(&state)),
+            peer(0),
+            Json(serde_json::json!({"profile_id": "mine"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let member = |p: &crate::profile::DaemonProfile| p.controls[0].members[0].member_id.clone();
+        assert_eq!(
+            member(state.active_profile.lock().as_ref().unwrap()),
+            on_port("2")
+        );
+        assert_eq!(
+            member(&crate::profile::load_profile(&file, &state.live_ids()).unwrap()),
+            on_port("2")
+        );
+
+        let (status, Json(body)) = update_profile_handler(
+            State(Arc::clone(&state)),
+            Path("mine".into()),
+            Query(HashMap::new()),
+            Json(saved),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(members(&stored, 0), [(on_port("2").as_str(), "Front")]);
+        assert_eq!(stored["curves"][0]["sensor_id"], sensor.as_str());
+    }
+
+    /// Nothing is driven on a guess: two identical hubs, a hub on another port, or
+    /// two controls that would meet on one header. One control that names a header
+    /// twice keeps the member that carries the floor.
+    #[test]
+    fn a_member_moves_only_to_the_one_header_it_must_mean() {
+        let other = SAVED.replace("000A", "0003");
+        let p2 = on_port("2");
+        let live = |ports: &[&str]| crate::hwmon::device_id::LiveIds {
+            headers: ports.iter().map(|p| on_port(p)).collect(),
+            ..Default::default()
+        };
+        let follow = |controls: &[&[(&str, &str)]], ports: &[&str]| {
+            let mut doc = document(controls);
+            let lost = crate::profile::follow_devices(&mut doc, &live(ports));
+            (doc, lost)
+        };
+
+        let (doc, lost) = follow(&[&[(SAVED, "a")]], &["2", "3"]);
+        assert_eq!(members(&doc, 0), [(SAVED, "a")]);
+        assert_eq!(lost, [SAVED]);
+        let (doc, lost) = follow(&[&[(&p2, "a")]], &["3"]);
+        assert_eq!(members(&doc, 0), [(p2.as_str(), "a")]);
+        assert_eq!(lost, std::slice::from_ref(&p2));
+
+        let (doc, lost) = follow(&[&[(SAVED, "a")], &[(&other, "b")]], &["2"]);
+        assert_eq!(members(&doc, 0), [(SAVED, "a")]);
+        assert_eq!(members(&doc, 1), [(other.as_str(), "b")]);
+        assert_eq!(lost.len(), 2);
+        let (doc, _) = follow(&[&[(SAVED, "a")], &[(&p2, "b")]], &["2"]);
+        assert_eq!(members(&doc, 0), [(SAVED, "a")], "the exact one drives it");
+        assert_eq!(members(&doc, 1), [(p2.as_str(), "b")]);
+
+        for (pair, kept) in [
+            ([(SAVED, "Rear"), (p2.as_str(), "Front")], "Front"),
+            ([(SAVED, "Pump"), (p2.as_str(), "Front")], "Pump"),
+            ([(p2.as_str(), "Front"), (SAVED, "Rear")], "Front"),
+        ] {
+            let (doc, lost) = follow(&[&pair], &["2", "3"]);
+            // Two hubs: the saved one could be either, so nothing meets.
+            assert_eq!(members(&doc, 0), pair);
+            assert_eq!(lost, [SAVED]);
+            let (doc, lost) = follow(&[&pair], &["2"]);
+            assert_eq!(members(&doc, 0), [(p2.as_str(), kept)], "{pair:?}");
+            assert!(lost.is_empty());
+        }
+    }
+
+    /// An upload is held against the live ids before `validate` bounds it, so one
+    /// past the bounds must cost nothing.
+    #[test]
+    fn a_profile_over_the_limits_is_not_followed() {
+        let live = crate::hwmon::device_id::LiveIds {
+            headers: vec![on_port("2")],
+            ..Default::default()
+        };
+        for (controls, moves) in [
+            (crate::profile::MAX_PROFILE_CONTROLS, true),
+            (crate::profile::MAX_PROFILE_CONTROLS + 1, false),
+        ] {
+            let mut doc = document(&[&[(SAVED, "a")]]);
+            let list = doc["controls"].as_array_mut().unwrap();
+            list.resize(controls, serde_json::json!({"members": []}));
+            crate::profile::follow_devices(&mut doc, &live);
+            assert_eq!(members(&doc, 0)[0].0 != SAVED, moves, "{controls}");
+        }
+    }
+
+    /// [SAFETY] A pump saved under an id that could be either of two identical
+    /// hubs, or that sat on another port, protects every header it could mean:
+    /// by its assigned role, and by its name in the active profile.
+    #[tokio::test]
+    async fn a_saved_pump_protects_every_header_it_could_mean() {
+        for saved in [SAVED.to_string(), on_port("7")] {
+            let roles = format!("[hardware.header_roles]\n\"{saved}\" = \"pump\"\n");
+            let (state, _sys) = hubs(&["2", "3"], &roles);
+            for port in ["2", "3"] {
+                assert!(
+                    state.header_is_pump_protected(&on_port(port)),
+                    "{saved} {port}"
+                );
+            }
+
+            let (state, sys) = hubs(&["2", "3"], "");
+            assert!(
+                !state.header_is_pump_protected(&on_port("2")),
+                "precondition"
+            );
+            let file = sys.root().join("mine.json");
+            std::fs::write(&file, document(&[&[(&saved, "Pump")]]).to_string()).unwrap();
+            let profile = crate::profile::load_profile(&file, &state.live_ids()).unwrap();
+            assert_eq!(
+                profile.controls[0].members[0].member_id, saved,
+                "not driven"
+            );
+            *state.active_profile.lock() = Some(profile);
+            for port in ["2", "3"] {
+                assert!(
+                    state.header_is_pump_protected(&on_port(port)),
+                    "{saved} {port}"
+                );
+            }
+        }
+
+        // A sensor is not either, where the headers know of a second cooler whose
+        // own sensor is gone.
+        let sensor = SAVED.replace("pwm1:pwm1", "temp1");
+        for (ports, moves) in [(&["2"][..], true), (&["2", "3"], false)] {
+            let (state, _sys) = hubs(ports, "");
+            let live = sensor_on_port_2(&state);
+            let found = state.live_ids().sensor(&sensor).map(str::to_string);
+            assert_eq!(found, moves.then_some(live), "{ports:?}");
+        }
+
+        // Any other role is not guessed at.
+        let roles = format!("[hardware.header_roles]\n\"{SAVED}\" = \"chassis_fan\"\n");
+        let (two, _sys) = hubs(&["2", "3"], &roles);
+        assert_eq!(two.resolved_header_role(&on_port("2")), HeaderRole::Unknown);
+        let (one, _sys) = hubs(&["2"], &roles);
+        assert_eq!(
+            one.resolved_header_role(&on_port("2")),
+            HeaderRole::ChassisFan
+        );
+    }
+
+    async fn set_role(state: &Arc<AppState>, port: &str, role: serde_json::Value) {
+        let (status, Json(body)) = crate::api::handlers::update_header_role_handler(
+            State(Arc::clone(state)),
+            Json(serde_json::json!({"header_id": on_port(port), "role": role})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// [SAFETY] Saying one of two hubs is no pump, or clearing its role, takes
+    /// nothing from the other, now or after a restart.
+    #[tokio::test]
+    async fn clearing_an_ambiguous_pump_leaves_the_other_hub_protected() {
+        let roles = format!("[hardware.header_roles]\n\"{SAVED}\" = \"pump\"\n");
+        for role in [serde_json::Value::Null, "chassis_fan".into()] {
+            let (state, _sys) = hubs(&["2", "3"], &roles);
+            set_role(&state, "2", role.clone()).await;
+            for _ in 0..2 {
+                assert!(!state.header_is_pump_protected(&on_port("2")), "{role}");
+                assert!(state.header_is_pump_protected(&on_port("3")), "{role}");
+                restart(&state);
+            }
+            if role.is_null() {
+                assert_eq!(
+                    state.header_role_parts(&on_port("2")).0,
+                    None,
+                    "cleared is no assignment"
+                );
+            }
+        }
+    }
+
+    /// Where the saved id can only mean this header it is this header's: a change
+    /// replaces it, and a clear really clears.
+    #[tokio::test]
+    async fn a_role_that_moved_is_replaced_and_cleared() {
+        let roles = format!("[hardware.header_roles]\n\"{SAVED}\" = \"pump\"\n");
+        let (state, _sys) = hubs(&["2"], &roles);
+        assert!(
+            state.header_is_pump_protected(&on_port("2")),
+            "precondition"
+        );
+        set_role(&state, "2", serde_json::Value::Null).await;
+        restart(&state);
+        assert!(!state.header_is_pump_protected(&on_port("2")));
+        let file = std::fs::read_to_string(&state.runtime_config_path).unwrap();
+        assert!(!file.contains("nzxtsmart2"), "{file}");
+    }
+
+    /// [SAFETY] An old pump entry outlives changes on a hub that has an entry of its
+    /// own, or that is one of two it could be: the hub it belongs to may only be
+    /// unplugged. Each case ends with the other hub back at the next start.
+    #[tokio::test]
+    async fn a_pump_entry_outlives_changes_made_while_its_hub_is_away() {
+        let pump = |id: &str| format!("\"{id}\" = \"pump\"\n");
+        let own = format!("\"{}\" = \"chassis_fan\"\n", on_port("2"));
+        let other = SAVED.replace("000A", "0003");
+        for (why, entries) in [
+            ("its own entry", pump(SAVED) + &own),
+            ("two old entries", pump(SAVED) + &pump(&other)),
+            (
+                "an old entry of another role",
+                pump(&other) + &format!("\"{SAVED}\" = \"cpu_fan\"\n"),
+            ),
+        ] {
+            for role in [serde_json::Value::Null, "chassis_fan".into()] {
+                let text = format!("[hardware.header_roles]\n{entries}");
+                let (alone, _sys) = hubs(&["2"], &text);
+                set_role(&alone, "2", role.clone()).await;
+                assert!(
+                    !alone.header_is_pump_protected(&on_port("2")),
+                    "{why} {role}"
+                );
+                let text = std::fs::read_to_string(&alone.runtime_config_path).unwrap();
+                let (both, _sys) = hubs(&["2", "3"], &text);
+                assert!(
+                    !both.header_is_pump_protected(&on_port("2")),
+                    "{why} {role}"
+                );
+                assert!(both.header_is_pump_protected(&on_port("3")), "{why} {role}");
+            }
+        }
+    }
+
+    /// A clear holds beside old entries that are no pump too, and is no assignment.
+    #[tokio::test]
+    async fn a_clear_holds_beside_two_old_entries() {
+        let other = SAVED.replace("000A", "0003");
+        let roles = format!(
+            "[hardware.header_roles]\n\"{SAVED}\" = \"cpu_fan\"\n\"{other}\" = \"chassis_fan\"\n"
+        );
+        let (state, _sys) = hubs(&["2"], &roles);
+        assert_eq!(
+            state.resolved_header_role(&on_port("2")),
+            HeaderRole::CpuFan
+        );
+        set_role(&state, "2", serde_json::Value::Null).await;
+        for _ in 0..2 {
+            assert_eq!(state.header_role_parts(&on_port("2")).0, None);
+            restart(&state);
+        }
+    }
+
+    /// A preferred sensor is published, and counted as present, under the id it has
+    /// now.
+    #[tokio::test]
+    async fn a_preferred_sensor_follows_its_device() {
+        let text = "[hardware]\npreferred_mb_sensor = \
+                    \"hwmon:nzxtsmart2:0003:1E71:2007.000A:temp1\"\n";
+        let (state, _sys) = hubs(&["2"], text);
+        let sensor = sensor_on_port_2(&state);
+        let (status, Json(body)) =
+            crate::api::handlers::hwmon_inventory_handler(State(Arc::clone(&state))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["preferences"]["mb_sensor_id"], sensor.as_str());
+        // And `validate` does not call the curve that reads it unknown.
+        let profile: crate::profile::DaemonProfile = serde_json::from_value(document(&[])).unwrap();
+        let report = crate::profile::validate(&profile, &known_sensor_ids(&state));
+        assert!(
+            !report.warnings.iter().any(|w| w.reason == "UNKNOWN_SENSOR"),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cooling_device_follows_its_members_and_sensors() {
+        let text = format!(
+            "[[cooling_devices]]\nid = \"aio\"\npump_member = \"{SAVED}\"\n\
+             coolant_sensor = \"hwmon:nzxtsmart2:0003:1E71:2007.000A:temp1\"\n"
+        );
+        let (state, _sys) = hubs(&["2"], &text);
+        let sensor = sensor_on_port_2(&state);
+        let devices = state.cooling_devices();
+        assert_eq!(devices[0].pump_member, Some(on_port("2")));
+        assert_eq!(devices[0].coolant_sensor, Some(sensor));
+        // The recording opened at startup is of the same header.
+        crate::api::handlers::validation::start_auto_startup_record(&state)
+            .await
+            .expect("recording");
+        let session = state.validation.snapshot().unwrap();
+        assert_eq!(session.metadata.members[0].member_id, on_port("2"));
+        let (state, _sys) = hubs(&["2", "3"], &text);
+        assert_eq!(
+            state.cooling_devices()[0].pump_member.as_deref(),
+            Some(SAVED)
+        );
     }
 }

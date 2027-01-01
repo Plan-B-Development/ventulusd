@@ -93,11 +93,13 @@ struct StaticEvalCache {
 
 #[derive(Debug, Default)]
 pub struct ProfileEngineState {
-    /// Sensor ids quarantined this tick (DEC-193 `unavailable_sensors`), set by
-    /// the loop. Read only by the DEC-492 memory-id resolver, so a quarantined
-    /// module blocks a cross-form match to its twin. Empty in `new()`, so the
-    /// parity oracle is unperturbed.
-    pub(crate) quarantined_sensor_ids: Vec<String>,
+    /// Ids that can only stop a saved sensor id from moving
+    /// ([`device_id::resolve`](crate::hwmon::device_id::resolve)), set by the loop:
+    /// the sensors quarantined this tick (DEC-193 `unavailable_sensors`), those
+    /// with no current reading, and every header. A curve is never handed to one of
+    /// two identical devices because the other just stopped answering. Empty in
+    /// `new()`, so the parity oracle is unperturbed.
+    pub(crate) blocking_ids: Vec<String>,
     /// Last tuned output (pre-rounding f64) per control id.
     last_output: HashMap<String, f64>,
     /// Last raw curve output returned for the control (post-deadband).
@@ -174,6 +176,9 @@ pub struct ProfileEngineState {
     /// leaves it empty, so `parity_vectors.json` is unperturbed by construction.
     /// Empty facts can only ever yield the 30 % pump floor a member already had.
     header_facts: Arc<HashMap<String, HeaderFacts>>,
+    /// [`Self::header_facts`] as the backend measured them, before the active
+    /// profile's term was added.
+    measured_facts: Arc<HashMap<String, HeaderFacts>>,
 }
 
 /// What discovery measured about one hwmon header that the engine's pump floor
@@ -196,6 +201,10 @@ pub struct HeaderFacts {
     /// (`roles::chip_mapping_earns_hard_floor`), the same term for a board
     /// whose names come from the driver's documentation.
     pub board_label_floors: bool,
+    /// [SAFETY] DEC-519: a pump of the active profile, saved under an id that names
+    /// no header here, could be this one. The engine adds it per activation
+    /// ([`crate::profile::lost_pump_headers`]); the backend leaves it `false`.
+    pub profile_pump: bool,
 }
 
 impl ProfileEngineState {
@@ -206,7 +215,12 @@ impl ProfileEngineState {
     /// Install the per-header discovery facts (DEC-443). Called by the engine
     /// loop once the hwmon backend has measured them.
     pub(crate) fn set_header_facts(&mut self, facts: Arc<HashMap<String, HeaderFacts>>) {
-        self.header_facts = facts;
+        if !Arc::ptr_eq(&self.measured_facts, &facts) {
+            self.measured_facts = Arc::clone(&facts);
+            self.header_facts = facts;
+            // The profile's term is added where the plan is built.
+            self.static_cache = None;
+        }
     }
 
     /// Install this tick's header-role assignments (DEC-311). Called by the
@@ -519,7 +533,27 @@ impl ProfileEngineState {
                 .map(|(i, c)| (c.id.clone(), i))
                 .collect();
             self.static_cache = Some(StaticEvalCache { order, curve_index });
+            self.mark_profile_pumps(profile);
         }
+    }
+
+    /// [SAFETY] Put the active profile's own pump term into the header facts
+    /// (DEC-519), where the floor, the stop-snap exemption and the stall watch all
+    /// read it.
+    fn mark_profile_pumps(&mut self, profile: &DaemonProfile) {
+        let measured = &self.measured_facts;
+        let pumps = crate::profile::lost_pump_headers(profile, measured.keys().map(String::as_str));
+        if pumps.is_empty() {
+            self.header_facts = Arc::clone(measured);
+            return;
+        }
+        let mut facts = HashMap::clone(measured);
+        for id in pumps {
+            if let Some(f) = facts.get_mut(id) {
+                f.profile_pump = true;
+            }
+        }
+        self.header_facts = Arc::new(facts);
     }
 
     /// Cached topological control order (EFF-3). Empty until
@@ -569,12 +603,13 @@ pub fn evaluate_profile_with_overrides(
     // `Arc` bump) so the borrow checker lets the rest of the function keep
     // mutating `engine_state`; empty for every parity-oracle call.
     let assigned_roles = Arc::clone(&engine_state.assigned_roles);
-    // DEC-443: this tick's header facts, the same way and for the same reason.
-    let header_facts = Arc::clone(&engine_state.header_facts);
     // EFF-3: (re)build the cached topological order + curve index for this
     // activation (no-op on the steady-state path), then evaluate against the
     // cache instead of rebuilding both every tick.
     engine_state.ensure_static_cache(profile);
+    // DEC-443: this tick's header facts, the same way and for the same reason.
+    // Read after the line above, which adds the profile's own term to them.
+    let header_facts = Arc::clone(&engine_state.header_facts);
 
     let mut commands = Vec::new();
     // Per-tick control outputs (post-tuning), consumed by Sync curves mirroring
@@ -679,7 +714,7 @@ pub fn evaluate_profile_with_overrides(
                         &control.curve_id,
                         profile,
                         sensors,
-                        &engine_state.quarantined_sensor_ids,
+                        &engine_state.blocking_ids,
                     ),
                 });
                 continue;
@@ -1444,7 +1479,14 @@ pub async fn profile_engine_loop(
         // copy them. Applied at the call site, never inside `evaluate_profile`,
         // whose 3-arg form is the parity oracle's surface and must stay
         // byte-identical (`parity_vectors.json`).
-        sensors.retain(|_, s| curve_eligible(s, snapshot_taken_at, stale_after));
+        let mut stale_ids = Vec::new();
+        sensors.retain(|id, s| {
+            let eligible = curve_eligible(s, snapshot_taken_at, stale_after);
+            if !eligible {
+                stale_ids.push(id.clone());
+            }
+            eligible
+        });
 
         // Report thermal safety state for /status (DEC-132) + /diagnostics, and
         // stamp the engine liveness heartbeat in the same write (DEC-249). This
@@ -1588,7 +1630,10 @@ pub async fn profile_engine_loop(
 
             match *profile_guard {
                 Some(ref active_profile) => {
-                    engine_state.quarantined_sensor_ids = cache.unavailable_sensor_ids();
+                    engine_state.blocking_ids = cache.unavailable_sensor_ids();
+                    engine_state.blocking_ids.append(&mut stale_ids);
+                    let headers = engine_state.measured_facts.keys().cloned();
+                    engine_state.blocking_ids.extend(headers);
                     let cmds = evaluate_profile_with_overrides(
                         active_profile,
                         &sensors,
@@ -2914,7 +2959,7 @@ mod tests {
         );
         let run = |quarantined: Vec<String>| {
             let mut state = ProfileEngineState::new();
-            state.quarantined_sensor_ids = quarantined;
+            state.blocking_ids = quarantined;
             let cmds = evaluate_profile(&profile, &cache.sensors_snapshot(), &mut state);
             (cmds.len(), state.skipped_this_tick)
         };
@@ -2922,6 +2967,112 @@ mod tests {
         let (n, skipped) = run(vec!["hwmon:spd5118:0000:00:14.0-p0-0051:temp1".into()]);
         assert_eq!(n, 0);
         assert_eq!(skipped[0].reason, SkipReason::SensorUnavailable);
+    }
+
+    /// DEC-519: the boot profile keeps the sensor id it was saved with, because no
+    /// sensor has been read yet; the engine follows it to the cooler's port, and to
+    /// neither of two identical coolers.
+    #[test]
+    fn a_coolant_curve_saved_before_ports_follows_the_cooler() {
+        let saved = "hwmon:kraken2023:0003:1E71:300E.0004:Coolant temp";
+        let on = |port: &str| {
+            format!("hwmon:kraken2023:usb-1e71-300e-0000-15-00.0-p{port}-i1:Coolant temp")
+        };
+        let commanded = |live: &[String]| {
+            let cache = Arc::new(StateCache::new());
+            cache.update_sensors(
+                live.iter()
+                    .map(|id| reading(id, SensorKind::CoolantTemp, 40.0))
+                    .collect(),
+            );
+            let profile = single_control_profile(
+                deliverable_control("ctl", "c"),
+                vec![linear_curve("c", saved)],
+            );
+            let mut state = ProfileEngineState::new();
+            evaluate_profile(&profile, &cache.sensors_snapshot(), &mut state).len()
+        };
+        assert_eq!(commanded(&[on("2")]), 1);
+        assert_eq!(commanded(&[on("2"), on("3")]), 0);
+    }
+
+    fn hub_header(port: &str) -> String {
+        format!("hwmon:nzxtsmart2:usb-1e71-2007-0000-15-00.0-p{port}-i0:pwm1:pwm1")
+    }
+
+    /// A control for the saved `label` member, which names neither hub for certain,
+    /// and one that drives the hub on port 2 to nothing.
+    fn hub_profile(label: &str) -> DaemonProfile {
+        let member = |id: String, label: &str| ControlMember {
+            source: "hwmon".into(),
+            member_id: id,
+            member_label: label.into(),
+            fan_zero_rpm: false,
+        };
+        let mut profile = make_profile("curve", "flat", 50.0);
+        profile.curves[0].flat_output_pct = Some(5.0);
+        profile.controls[0].minimum_pct = 0.0;
+        profile.controls[0].stop_pct = 20.0;
+        let mut front = profile.controls[0].clone();
+        front.id = "front".into();
+        profile.controls[0].members = vec![member(
+            "hwmon:nzxtsmart2:0003:1E71:2007.000A:pwm1:pwm1".into(),
+            label,
+        )];
+        front.members = vec![member(hub_header("2"), "Front")];
+        profile.controls.push(front);
+        profile
+    }
+
+    /// [SAFETY] DEC-519: a header that a lost pump could mean is a pump to the
+    /// engine as it is to the API: floored, never snapped to a stop, and watched
+    /// for a stall, by its curve and under an override.
+    #[test]
+    fn a_header_a_lost_pump_could_mean_is_driven_as_a_pump() {
+        let sensors = make_cache_with_sensor("cpu", 20.0).sensors_snapshot();
+        let dc = Some(crate::profile::PWM_MODE_DC);
+        for (label, floor) in [
+            ("Pump", crate::profile::pump_floor_pct(dc) as u8),
+            ("Rear", 0),
+        ] {
+            let profile = hub_profile(label);
+            let mut state = ProfileEngineState::new();
+            let pinned = OverrideSnapshot {
+                controls: HashMap::from([("front".to_string(), 0)]),
+                ..Default::default()
+            };
+            let front = |cmds: Vec<PwmCommand>| {
+                let id = hub_header("2");
+                cmds.iter().find(|c| c.member_id == id).unwrap().pwm_percent
+            };
+            evaluate_profile(&profile, &sensors, &mut state);
+            // The headers are measured a tick later than the profile is read.
+            state.set_header_facts(Arc::new(
+                ["2", "3"]
+                    .map(|port| {
+                        let facts = HeaderFacts {
+                            pwm_mode: dc,
+                            ..Default::default()
+                        };
+                        (hub_header(port), facts)
+                    })
+                    .into(),
+            ));
+            assert_eq!(
+                front(evaluate_profile(&profile, &sensors, &mut state)),
+                floor,
+                "{label}"
+            );
+            let cmds = evaluate_profile_with_overrides(&profile, &sensors, &mut state, &pinned);
+            assert_eq!(front(cmds), floor, "{label}, overridden");
+            let watched = profile_pump_member_ids(&profile, &state).contains(&hub_header("2"));
+            assert_eq!(watched, label == "Pump", "{label}, stall watch");
+
+            // Another profile brings its own term and takes this one's away.
+            let mut other = hub_profile("Rear");
+            other.id = "other".into();
+            assert_eq!(front(evaluate_profile(&other, &sensors, &mut state)), 0);
+        }
     }
 
     /// DEC-515: a skip names the sensors that are missing — the unread ones only,
@@ -8062,6 +8213,17 @@ mod tests {
         ready: impl Fn(&crate::health::state::DaemonState) -> bool,
     ) -> Arc<StateCache> {
         let cache = make_cache_with_sensor("cpu", 50.0); // well under any trigger
+        run_loop_on(cache, profile, hwmon_headers, gpu_infos, ready).await
+    }
+
+    /// [`run_loop_with_backends`] over a cache that already holds readings.
+    async fn run_loop_on(
+        cache: Arc<StateCache>,
+        profile: DaemonProfile,
+        hwmon_headers: Vec<crate::hwmon::pwm_discovery::PwmHeaderDescriptor>,
+        gpu_infos: Vec<crate::hwmon::gpu_detect::AmdGpuInfo>,
+        ready: impl Fn(&crate::health::state::DaemonState) -> bool,
+    ) -> Arc<StateCache> {
         let writes: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
         let ctrl = crate::hwmon::pwm_control::HwmonPwmController::new(
             hwmon_headers,
@@ -8380,6 +8542,64 @@ mod tests {
                 "`{id}` is commanding a writable header and must keep its duty — got \
                  {published:?}"
             );
+        }
+    }
+
+    /// [SAFETY] DEC-519, the wiring of a lost pump's protection: the loop measures
+    /// the headers, and the duty that reaches one is the pump floor.
+    #[tokio::test]
+    async fn the_loop_floors_a_header_a_lost_pump_could_mean() {
+        let headers = ["2", "3"].map(|p| writable_pwm_header(&hub_header(p)));
+        let id = hub_header("2");
+        let duty = |s: &crate::health::state::DaemonState| {
+            s.hwmon_fans.get(&id).and_then(|f| f.pwm_commanded_pct)
+        };
+        let cache = run_loop_with_hwmon_headers(hub_profile("Pump"), headers.to_vec(), |s| {
+            duty(s).is_some()
+        })
+        .await;
+        let floor = crate::profile::HARD_PUMP_CPU_FLOOR_PCT as u8;
+        assert_eq!(cache.read_with(duty), Some(floor));
+    }
+
+    /// DEC-519, the wiring of what stops a curve from moving to the other of two
+    /// identical coolers: a header of the one that is gone, and its reading once it
+    /// has gone stale.
+    #[tokio::test]
+    async fn the_loop_does_not_hand_a_curve_to_the_cooler_that_is_left() {
+        let coolant = |port: &str| hub_header(port).replace("pwm1:pwm1", "temp1");
+        let saved = "hwmon:nzxtsmart2:0003:1E71:2007.000A:temp1";
+        let old = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(600))
+            .unwrap();
+        for (headers, stale, moves) in [
+            (vec!["2"], false, true),
+            (vec!["2", "3"], false, false),
+            (vec!["2"], true, false),
+        ] {
+            let case = format!("{headers:?} stale={stale}");
+            let cache = make_cache_with_sensor("cpu", 50.0);
+            let mut readings = vec![reading(&coolant("2"), SensorKind::MbTemp, 40.0)];
+            // Kept fresh for the run: only the twin may be stale.
+            readings[0].updated_at = Instant::now() + std::time::Duration::from_secs(60);
+            if stale {
+                readings.push(reading(&coolant("3"), SensorKind::MbTemp, 40.0));
+                readings[1].updated_at = old;
+            }
+            cache.update_sensors(readings);
+            let mut control = deliverable_control("ctl", "c");
+            control.members = hub_profile("Front").controls[1].members.clone();
+            let profile = single_control_profile(control, vec![linear_curve("c", saved)]);
+            let headers = headers.iter().map(|p| writable_pwm_header(&hub_header(p)));
+            let cache = run_loop_on(cache, profile, headers.collect(), vec![], |s| {
+                !s.skipped_controls.is_empty() || !s.control_outputs.is_empty()
+            })
+            .await;
+            let skipped = cache.read_with(|s| s.skipped_controls.clone());
+            assert_eq!(skipped.is_empty(), moves, "{case}");
+            if let Some(s) = skipped.first() {
+                assert_eq!(s.reason, SkipReason::SensorUnavailable, "{case}");
+            }
         }
     }
 
@@ -10830,6 +11050,7 @@ mod tests {
             pwm_mode: mode,
             inferred_role: (HeaderRole::Pump, RoleSource::Label),
             board_label_floors: false,
+            ..Default::default()
         };
         let dc = Some(crate::profile::PWM_MODE_DC);
         assert_eq!(
@@ -10874,6 +11095,7 @@ mod tests {
                 pwm_mode: dc,
                 inferred_role: (HeaderRole::Pump, RoleSource::Label),
                 board_label_floors: false,
+                ..Default::default()
             },
         )])));
         let mut overrides = OverrideSnapshot::default();
@@ -10897,6 +11119,7 @@ mod tests {
             pwm_mode: dc,
             inferred_role: (HeaderRole::CpuFan, RoleSource::Label),
             board_label_floors: false,
+            ..Default::default()
         };
         assert_eq!(
             floored_duty_with_facts("CPU Fan", Some(cpu), 0.0),
@@ -10906,6 +11129,7 @@ mod tests {
             pwm_mode: dc,
             inferred_role: (HeaderRole::Pump, RoleSource::Label),
             board_label_floors: false,
+            ..Default::default()
         };
         assert_eq!(
             floored_duty_with_facts("Rear", Some(inferred_pump), 0.0),
@@ -10930,6 +11154,7 @@ mod tests {
             pwm_mode: None,
             inferred_role: (HeaderRole::Unknown, RoleSource::None),
             board_label_floors: floors,
+            ..Default::default()
         };
         let curve = floored_duty_with_facts("pwm2", None, 0.0);
         assert!(
@@ -10962,6 +11187,7 @@ mod tests {
             pwm_mode: dc,
             inferred_role: (HeaderRole::Pump, RoleSource::BoardCatalogue),
             board_label_floors: true,
+            ..Default::default()
         };
         assert_eq!(
             floored_duty_with_facts("pwm2", Some(facts), 0.0),
@@ -10991,6 +11217,7 @@ mod tests {
                 pwm_mode: None,
                 inferred_role: (HeaderRole::CpuFan, RoleSource::BoardCatalogue),
                 board_label_floors: true,
+                ..Default::default()
             },
         )])));
         let mut overrides = OverrideSnapshot::default();
@@ -11215,6 +11442,7 @@ mod tests {
             pwm_mode: Some(crate::profile::PWM_MODE_DC),
             inferred_role: (HeaderRole::Unknown, RoleSource::None),
             board_label_floors: false,
+            ..Default::default()
         });
         assert_eq!(
             label_less_duty(Some(HeaderRole::CpuFan), 0.0, None, dc),

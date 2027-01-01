@@ -695,8 +695,8 @@ impl RuntimeConfig {
     /// the rest — and on a tie the suffixed entry, which can only have been
     /// written after the rebuild. The file is never rewritten here; the next
     /// `POST /config/header-role` for that header replaces both spellings.
-    pub fn header_roles_parsed(&self) -> HashMap<String, crate::hwmon::roles::HeaderRole> {
-        use crate::hwmon::roles::HeaderRole;
+    pub(crate) fn header_roles_parsed(&self) -> HashMap<String, crate::hwmon::roles::HeaderRole> {
+        use crate::hwmon::roles::{protection_rank, HeaderRole};
         use std::collections::hash_map::Entry;
 
         let Some(hw) = self.hardware.as_ref() else {
@@ -720,8 +720,8 @@ impl RuntimeConfig {
                 }
                 Entry::Occupied(mut slot) => {
                     let (kept, kept_suffixed) = *slot.get();
-                    let takes_over = role_protection_rank(role) > role_protection_rank(kept)
-                        || (role_protection_rank(role) == role_protection_rank(kept)
+                    let takes_over = protection_rank(role) > protection_rank(kept)
+                        || (protection_rank(role) == protection_rank(kept)
                             && suffixed
                             && !kept_suffixed);
                     let winner = if takes_over { role } else { kept };
@@ -740,6 +740,16 @@ impl RuntimeConfig {
             }
         }
         out.into_iter().map(|(id, (role, _))| (id, role)).collect()
+    }
+
+    /// [`Self::header_roles_parsed`], carried to the headers of `live` that the
+    /// saved ids mean now ([`roles::follow_devices`](crate::hwmon::roles::follow_devices)):
+    /// the map the daemon acts on.
+    pub fn header_roles_for(
+        &self,
+        live: &[String],
+    ) -> HashMap<String, crate::hwmon::roles::HeaderRole> {
+        crate::hwmon::roles::follow_devices(self.header_roles_parsed(), live)
     }
 
     /// Every configured cooling device, with unusable entries dropped.
@@ -821,6 +831,63 @@ impl RuntimeConfig {
         self.hardware = if hw.is_empty() { None } else { Some(hw) };
     }
 
+    /// [`Self::set_header_role`] for a header of `live`, whose role may be saved
+    /// under an id its device had before (`HID-c`, DEC-519). The file is only
+    /// brought up to date here, when the user changes something.
+    ///
+    /// An old entry that must be this header's own goes with it: the only one that
+    /// resolves here, where the header has none under its present id. [SAFETY] Any
+    /// other stays, because it may be another device's only protection, one that is
+    /// unplugged just now included; clearing beside an entry that reaches here saves
+    /// `unknown` here, which
+    /// [`roles::follow_devices`](crate::hwmon::roles::follow_devices) reads as
+    /// "not this one".
+    pub fn assign_header_role(
+        &mut self,
+        header_id: &str,
+        role: Option<crate::hwmon::roles::HeaderRole>,
+        live: &[String],
+    ) {
+        use crate::hwmon::device_id::resolve;
+        use crate::hwmon::roles::{reaches, role_key, HeaderRole};
+
+        let header = role_key(header_id).into_owned();
+        let stale = |id: &str| id != header && !live.iter().any(|l| l == id);
+        let mut others = false;
+        if let Some(hw) = self.hardware.as_mut() {
+            let saved: std::collections::BTreeSet<String> = hw
+                .header_roles
+                .keys()
+                .map(|id| role_key(id).into_owned())
+                .collect();
+            let here: Vec<&String> = saved
+                .iter()
+                .filter(|id| {
+                    stale(id)
+                        && resolve(id, live.iter().map(String::as_str), []) == Some(header.as_str())
+                })
+                .collect();
+            let own = match here.as_slice() {
+                [one] if !saved.contains(&header) => Some(*one),
+                _ => None,
+            };
+            hw.header_roles.retain(|id, token| {
+                let id = role_key(id);
+                if !stale(&id) {
+                    return true;
+                }
+                if own.is_some_and(|own| *own == *id) {
+                    return false;
+                }
+                others |=
+                    HeaderRole::from_token(token).is_some_and(|r| reaches(&id, r, &header, live));
+                true
+            });
+        }
+        let role = role.or((others && live.contains(&header)).then_some(HeaderRole::Unknown));
+        self.set_header_role(&header, role);
+    }
+
     // ── DEC-243 runtime-mutable admin keys ──────────────────────────────
     // Each getter returns `None` when unset, so `apply_runtime_overlay` can tell
     // "not overridden" from "explicitly set to the default value".
@@ -879,23 +946,6 @@ impl RuntimeConfig {
         let mut d = self.detection.take().unwrap_or_default();
         d.enable_nvidia_telemetry = enable;
         self.detection = if d.is_empty() { None } else { Some(d) };
-    }
-}
-
-/// How protective an assigned role is, for choosing between two spellings of
-/// one header (DEC-442): a pump (30% floor, never stopped), then a CPU fan, then
-/// everything else. (`ROLE-b`: an *assigned* CPU-fan role earns no floor — the
-/// floor follows the label, `ROLE-a` — so the rank orders protection intent, not
-/// a floor each role is promised.)
-fn role_protection_rank(role: crate::hwmon::roles::HeaderRole) -> u8 {
-    use crate::hwmon::roles::HeaderRole;
-    match role {
-        HeaderRole::Pump => 2,
-        HeaderRole::CpuFan => 1,
-        HeaderRole::Unknown
-        | HeaderRole::RadiatorFan
-        | HeaderRole::ChassisFan
-        | HeaderRole::NoFan => 0,
     }
 }
 

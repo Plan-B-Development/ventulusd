@@ -889,8 +889,39 @@ impl AppState {
     /// held while a caller iterates — the same discipline as `header_roles`.
     /// Takes no other lock, so it composes with the controller lock in either
     /// order.
+    ///
+    /// Members and sensors are the ones the saved ids mean now (DEC-519), followed
+    /// on each read because the sensors come and go.
     pub fn cooling_devices(&self) -> Arc<Vec<crate::hwmon::cooling_device::CoolingDeviceConfig>> {
-        Arc::clone(&self.cooling_devices.read())
+        let saved = Arc::clone(&self.cooling_devices.read());
+        if saved.is_empty() {
+            return saved;
+        }
+        let live = self.live_ids();
+        Arc::new(
+            saved
+                .iter()
+                .map(|d| crate::hwmon::cooling_device::follow_devices(d, &live))
+                .collect(),
+        )
+    }
+
+    /// The id of every header the controller holds.
+    pub fn header_ids(&self) -> Vec<String> {
+        self.hwmon_controller
+            .as_ref()
+            .map(|c| c.headers().iter().map(|h| h.id.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// The header and sensor ids there are now, for following saved ones
+    /// (DEC-519). Takes only the cache's lock, and releases it.
+    pub fn live_ids(&self) -> crate::hwmon::device_id::LiveIds {
+        crate::hwmon::device_id::LiveIds {
+            headers: self.header_ids(),
+            sensors: self.cache.sensors_snapshot().keys().cloned().collect(),
+            unavailable: self.cache.unavailable_sensor_ids(),
+        }
     }
 
     /// The role in force for one header id: the user's assignment if any,
@@ -978,10 +1009,11 @@ impl AppState {
     /// stall everything else that takes `active_profile` — the engine tick and
     /// `/poll`'s status build — behind one wedged header.
     pub fn profile_pump_header_ids(&self) -> std::collections::HashSet<String> {
+        let live = self.header_ids();
         self.active_profile
             .lock()
             .as_ref()
-            .map(pump_header_ids)
+            .map(|p| pump_header_ids(p, &live))
             .unwrap_or_default()
     }
 
@@ -1040,16 +1072,28 @@ pub(crate) fn pump_floor_duty(pwm_mode: Option<u8>) -> u8 {
 /// caller that holds nothing; `fan_identify_handler` and activation call it
 /// directly, because each needs the answer and its own write under ONE
 /// `active_profile` guard (TS-af, DEC-394).
+///
+/// A pump member whose saved id names none of the `live` headers counts for every
+/// one it could mean (DEC-519), as an assigned pump role does
+/// ([`crate::hwmon::roles::follow_devices`]).
 pub(crate) fn pump_header_ids(
     profile: &crate::profile::DaemonProfile,
+    live: &[String],
 ) -> std::collections::HashSet<String> {
-    profile
+    let mut ids: std::collections::HashSet<String> = profile
         .controls
         .iter()
         .flat_map(|c| &c.members)
         .filter(|m| crate::profile::member_label_names_pump(m))
         .map(|m| m.member_id.clone())
-        .collect()
+        .collect();
+    let live = live.iter().map(String::as_str);
+    ids.extend(
+        crate::profile::lost_pump_headers(profile, live)
+            .into_iter()
+            .map(str::to_string),
+    );
+    ids
 }
 
 /// RAII guard that clears the profile engine's verify pause on drop (DEC-165),

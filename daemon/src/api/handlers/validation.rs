@@ -148,7 +148,7 @@ fn recorder_context(state: &Arc<AppState>) -> RecorderContext {
 /// handed to `spawn_blocking` exactly as the request path does. Building the
 /// session itself is cheap and stays here.
 pub async fn start_auto_startup_record(state: &Arc<AppState>) -> Option<String> {
-    let devices = state.cooling_devices.read().clone();
+    let devices = state.cooling_devices();
     let Some(device) = devices.first() else {
         log::info!(
             "[startup] record_startup is enabled but no cooling device is configured; \
@@ -292,13 +292,14 @@ fn build_metadata(
     // on its own, and the id was read again after them, so an activation in
     // between recorded one profile's id beside pump fields derived from another
     // — or two members derived from different profiles.
+    let live = state.header_ids();
     let (active_profile_id, active_profile_name, profile_pump_ids) = {
         let guard = state.active_profile.lock();
         match guard.as_ref() {
             Some(p) => (
                 Some(p.id.clone()),
                 Some(p.name.clone()),
-                super::pump_header_ids(p),
+                super::pump_header_ids(p, &live),
             ),
             None => (None, None, std::collections::HashSet::new()),
         }

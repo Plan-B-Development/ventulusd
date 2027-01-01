@@ -18,7 +18,7 @@
 use std::path::Path;
 
 use crate::hwmon::chip_name::read_chip_name;
-use crate::hwmon::discovery::device_id_for_hwmon_dir;
+use crate::hwmon::device_id::device_id;
 
 /// One hwmon device and the driver bound to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,8 +65,8 @@ pub fn scan_bound_drivers(hwmon_root: &Path) -> Vec<ObservedDriver> {
             let chip_name = read_chip_name(dir).ok()?.canonical;
             let driver = read_bound_driver(dir)?;
             Some(ObservedDriver {
+                device_id: device_id(&chip_name, dir),
                 chip_name,
-                device_id: device_id_for_hwmon_dir(dir),
                 driver,
             })
         })
@@ -136,7 +136,7 @@ mod tests {
         assert_eq!(got[0].driver, "nct6683");
         assert_eq!(
             got[0].device_id,
-            device_id_for_hwmon_dir(&tmp.path().join("class/hwmon3")),
+            device_id("nct6687", &tmp.path().join("class/hwmon3")),
             "keyed by the same device_id the header ids carry"
         );
     }

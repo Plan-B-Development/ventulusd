@@ -634,7 +634,7 @@ mod tests {
         let observed = crate::hwmon::bound_driver::scan_bound_drivers(&class);
         let header = |chip: &str, dir: &str, idx: u8| PwmHeaderDescriptor {
             chip_name: chip.into(),
-            device_id: crate::hwmon::discovery::device_id_for_hwmon_dir(&class.join(dir)),
+            device_id: crate::hwmon::device_id::device_id(chip, &class.join(dir)),
             pwm_index: idx,
             ..Default::default()
         };

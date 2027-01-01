@@ -249,12 +249,13 @@ pub async fn fan_identify_handler(
             let (_, inferred) = state.header_role_parts(&fan_id);
             // DEC-443: the header's pump floor (DC-aware), from the same snapshot.
             let pump_floor = state.header_pump_floor_pct(&fan_id);
+            let live = state.header_ids();
             let ttl = resolve_ttl(body.ttl_secs);
             let (role, target_pct, mode) = {
                 let profile_guard = state.active_profile.lock();
                 let profile_names_pump = profile_guard
                     .as_ref()
-                    .is_some_and(|p| super::pump_header_ids(p).contains(&fan_id));
+                    .is_some_and(|p| super::pump_header_ids(p, &live).contains(&fan_id));
                 let mut table = state.override_table.lock();
                 // DEC-481: an update's start claims the controller and only then
                 // takes this guard to release OpenFan identify holds, so a hold

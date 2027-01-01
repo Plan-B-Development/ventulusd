@@ -3082,7 +3082,7 @@ async fn a_refused_setter_over_an_unreadable_runtime_config_still_leaves_every_r
         "the next boot must find a readable file, not a missing one"
     );
     assert_eq!(
-        at_next_boot.header_roles_parsed().get("h1"),
+        at_next_boot.header_roles_for(&[]).get("h1"),
         Some(&ventulusd::hwmon::roles::HeaderRole::Pump),
         "a refused setter left no runtime.toml carrying h1's pump role"
     );

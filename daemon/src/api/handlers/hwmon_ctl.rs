@@ -133,7 +133,8 @@ fn hwmon_control_error_response(err: HwmonControlError) -> (StatusCode, Json<ser
 /// asked to look at once, and the engine takes up what it finds (DEC-515); and
 /// so is the header watch, which brings back a header whose device went and came
 /// back (DEC-518). Such a header is published under the id it already has here,
-/// even where its device would now be given another.
+/// even where its device would now be given another, and one whose device is away
+/// is listed too, as `/hwmon/headers` lists it.
 pub async fn hwmon_rescan_handler(
     State(state): State<Arc<AppState>>,
 ) -> (StatusCode, Json<serde_json::Value>) {
@@ -174,7 +175,7 @@ pub async fn hwmon_rescan_handler(
     match discover_pwm_headers(hwmon_root, &state.board_context) {
         Ok(mut headers) => {
             if let Some(controller) = &state.hwmon_controller {
-                crate::hwmon::header_watch::adopt_running_ids(&mut headers, &controller.headers());
+                crate::hwmon::header_watch::match_running(&mut headers, &controller.headers());
             }
             // DEC-146 P3-12 / DEC-384: the one mapping `/hwmon/headers` and
             // `/inventory/hwmon` use too. No controller lock is held here, but the
@@ -3142,7 +3143,7 @@ pub(crate) mod tests {
     /// otherwise overwrite with a profile id from a deleted temp dir.
     /// `init_state_dir` is a `OnceLock`, so the first caller wins; the
     /// integration binaries redirect it the same way (`ipc_temp_state_dir`).
-    fn temp_state_dir() {
+    pub(crate) fn temp_state_dir() {
         static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
         DIR.get_or_init(|| {
             let d = tempfile::tempdir().unwrap();

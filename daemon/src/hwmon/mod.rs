@@ -15,6 +15,7 @@ pub mod chip_db;
 pub mod chip_name;
 pub mod classify;
 pub mod cooling_device;
+pub mod device_id;
 pub mod device_identity;
 pub mod device_policy;
 pub mod discovery;

@@ -56,7 +56,7 @@ use std::path::{Path, PathBuf};
 use crate::error::HwmonError;
 
 use super::board_catalogue::BoardRail;
-use super::util::{device_id_from_path, log_skipped_chip, read_sysfs_string};
+use super::util::{log_skipped_chip, read_sysfs_string};
 
 /// A discovered board voltage rail: one hwmon `inN_input` channel.
 #[derive(Debug, Clone, PartialEq)]
@@ -165,7 +165,7 @@ fn discover_device_voltages(hwmon_dir: &Path) -> Result<Vec<VoltageDescriptor>, 
         return Ok(Vec::new());
     }
 
-    let device_id = resolve_device_id(hwmon_dir);
+    let device_id = crate::hwmon::device_id::device_id(&chip_name, hwmon_dir);
 
     let entries = std::fs::read_dir(hwmon_dir).map_err(|e| HwmonError::ReadError {
         path: hwmon_dir.display().to_string(),
@@ -233,26 +233,6 @@ fn discover_device_voltages(hwmon_dir: &Path) -> Result<Vec<VoltageDescriptor>, 
     }
 
     Ok(rails)
-}
-
-/// Resolve the hwmon device id, matching `inventory::resolve_device_id`.
-fn resolve_device_id(hwmon_dir: &Path) -> String {
-    let device_link = hwmon_dir.join("device");
-    if device_link.exists() {
-        let resolved = std::fs::read_link(&device_link)
-            .or_else(|_| std::fs::canonicalize(&device_link))
-            .unwrap_or_else(|e| {
-                log::warn!(
-                    "Could not resolve device symlink for {}: {}",
-                    hwmon_dir.display(),
-                    e
-                );
-                std::path::PathBuf::from("unknown")
-            });
-        device_id_from_path(&resolved)
-    } else {
-        "nodev".to_string()
-    }
 }
 
 #[cfg(test)]

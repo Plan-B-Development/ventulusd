@@ -27,7 +27,7 @@
 use std::path::Path;
 
 use crate::hwmon::chip_name::read_chip_name;
-use crate::hwmon::discovery::device_id_for_hwmon_dir;
+use crate::hwmon::device_id::device_id;
 use crate::hwmon::pwm_discovery::PwmHeaderDescriptor;
 use crate::hwmon::util::read_sysfs_string;
 
@@ -191,7 +191,7 @@ fn chips_with_silent_fans(hwmon_root: &Path, writable: &[(String, String)]) -> V
             {
                 return None;
             }
-            let device_id = device_id_for_hwmon_dir(&dir);
+            let device_id = device_id(&chip, &dir);
             let has_writable = writable.iter().any(|(c, d)| *c == chip && *d == device_id);
             (has_writable && every_fan_reads_zero(&dir)).then_some(chip)
         })

@@ -606,7 +606,8 @@ pub async fn update_header_role_handler(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    runtime.set_header_role(&header_id, new_role);
+    let live = state.header_ids();
+    runtime.assign_header_role(&header_id, new_role, &live);
 
     let runtime_owned = runtime.clone();
     let rc_path = state.runtime_config_path.clone();
@@ -624,7 +625,7 @@ pub async fn update_header_role_handler(
     // Commit in memory only after the write succeeded. Rebuilt from the freshly
     // persisted config rather than patched, so the map the engine reads and the
     // file on disk cannot drift apart.
-    *state.header_roles.write() = Arc::new(runtime.header_roles_parsed());
+    *state.header_roles.write() = Arc::new(runtime.header_roles_for(&live));
 
     // [SAFETY] DEC-311: a live identify hold stores an ABSOLUTE duty chosen from
     // the role at take time, so assigning `pump` to a header already held at 0

@@ -3050,9 +3050,29 @@ fn both_persisted_stores_are_pruned_to_live_headers_at_boot() {
 
     // Both prunes must be keyed on the ids discovery actually returned. A prune
     // against an empty or unrelated list drops nothing, silently.
+    let flat = main_body.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        main_body.contains("let live: Vec<String> = header_registry"),
+        flat.contains("let live_ids = LiveIds { headers: header_registry"),
         "the live-id list must come from hwmon discovery"
+    );
+    // DEC-519: and so must everything else saved under an id a device may no
+    // longer have. A role map or a profile read against no headers at all would
+    // leave a pump's protection, or its control, on an id nothing has.
+    for (wired, what) in [
+        (
+            "prune_store_to_live(&loaded, &live_ids.headers)",
+            "control paths",
+        ),
+        ("header_roles_for(&live_ids.headers)", "header roles"),
+        ("cli.profile.as_ref(), &live_ids", "the start-up profile"),
+    ] {
+        assert!(flat.contains(wired), "{what} must follow the live ids");
+    }
+    assert_eq!(
+        flat.matches("loaded.prune_to_live(&live_ids.headers)")
+            .count(),
+        2,
+        "the verification and baseline stores"
     );
 }
 

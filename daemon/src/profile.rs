@@ -328,55 +328,10 @@ fn evaluate_trigger_stateless(curve: &CurveConfig, temp_c: f64) -> f64 {
 pub fn canonicalize_profile_document(doc: &mut serde_json::Value) {
     use crate::hwmon::chip_name::{canonical_hwmon_id, is_suffixed_hwmon_id};
 
-    if let Some(controls) = doc.get_mut("controls").and_then(|v| v.as_array_mut()) {
-        for control in controls {
-            let Some(members) = control.get_mut("members").and_then(|v| v.as_array_mut()) else {
-                continue;
-            };
-            let mut kept: Vec<serde_json::Value> = Vec::with_capacity(members.len());
-            // canonical id -> (index into `kept`, the raw spelling kept there)
-            let mut first: HashMap<String, (usize, String)> = HashMap::new();
-            for mut member in std::mem::take(members) {
-                let Some(raw) = member.get("member_id").and_then(|v| v.as_str()) else {
-                    kept.push(member);
-                    continue;
-                };
-                let raw = raw.to_string();
-                let suffixed = is_suffixed_hwmon_id(&raw);
-                let canonical = canonical_hwmon_id(&raw).into_owned();
-                member["member_id"] = serde_json::Value::String(canonical.clone());
-                let at = match first.get(&canonical) {
-                    Some((at, kept_raw)) if *kept_raw != raw => *at,
-                    // First sighting, or an identical spelling repeated.
-                    found => {
-                        if found.is_none() {
-                            first.insert(canonical, (kept.len(), raw));
-                        }
-                        kept.push(member);
-                        continue;
-                    }
-                };
-                let floored = |m: &serde_json::Value| {
-                    serde_json::from_value::<ControlMember>(m.clone())
-                        .is_ok_and(|m| member_is_pump_or_cpu(&m))
-                };
-                let (new_floored, kept_floored) = (floored(&member), floored(&kept[at]));
-                let takes_over =
-                    (new_floored && !kept_floored) || (new_floored == kept_floored && suffixed);
-                log::warn!(
-                    "A control names header '{canonical}' under two chip spellings; keeping \
-                     the {} member (DEC-442)",
-                    if takes_over { "later" } else { "earlier" }
-                );
-                if takes_over {
-                    kept[at] = member;
-                    if let Some(entry) = first.get_mut(&canonical) {
-                        entry.1 = raw;
-                    }
-                }
-            }
-            *members = kept;
-        }
+    for members in control_members(doc) {
+        rename_members(members, true, |id| {
+            is_suffixed_hwmon_id(id).then(|| canonical_hwmon_id(id).into_owned())
+        });
     }
     if let Some(curves) = doc.get_mut("curves").and_then(|v| v.as_array_mut()) {
         for curve in curves {
@@ -389,6 +344,142 @@ pub fn canonicalize_profile_document(doc: &mut serde_json::Value) {
     }
 }
 
+/// The member list of every control of `doc` that has one.
+fn control_members(
+    doc: &mut serde_json::Value,
+) -> impl Iterator<Item = &mut Vec<serde_json::Value>> {
+    doc.get_mut("controls")
+        .and_then(|v| v.as_array_mut())
+        .into_iter()
+        .flatten()
+        .filter_map(|control| control.get_mut("members")?.as_array_mut())
+}
+
+/// Rename the members of one control for which `rename` has a new id.
+///
+/// Where two different ids become one, one member stays. [SAFETY] A label that names
+/// a pump wins, then one that names a CPU: both carry the 30% floor, and the first
+/// may be all that keeps a pump from being stopped. Otherwise it is the renamed one
+/// or the other, by `renamed_wins`.
+fn rename_members(
+    members: &mut Vec<serde_json::Value>,
+    renamed_wins: bool,
+    rename: impl Fn(&str) -> Option<String>,
+) {
+    let mut kept: Vec<serde_json::Value> = Vec::with_capacity(members.len());
+    // new id -> (index into `kept`, the id the member kept there had)
+    let mut first: HashMap<String, (usize, String)> = HashMap::new();
+    for mut member in std::mem::take(members) {
+        let Some(raw) = member.get("member_id").and_then(|v| v.as_str()) else {
+            kept.push(member);
+            continue;
+        };
+        let raw = raw.to_string();
+        let renamed = rename(&raw);
+        let is_renamed = renamed.is_some();
+        let id = renamed.unwrap_or_else(|| raw.clone());
+        member["member_id"] = serde_json::Value::String(id.clone());
+        let at = match first.get(&id) {
+            Some((at, kept_raw)) if *kept_raw != raw => *at,
+            // First sighting, or an identical id repeated.
+            found => {
+                if found.is_none() {
+                    first.insert(id, (kept.len(), raw));
+                }
+                kept.push(member);
+                continue;
+            }
+        };
+        let rank = |m: &serde_json::Value| match m.get("member_label").and_then(|v| v.as_str()) {
+            Some(label) if label_hints_pump(label) => 2,
+            Some(label) if label_hints_cpu_or_pump(label) => 1,
+            _ => 0,
+        };
+        let (new, old) = (rank(&member), rank(&kept[at]));
+        let takes_over = new > old || (new == old && is_renamed == renamed_wins);
+        log::warn!(
+            "A control names header '{id}' under two ids; keeping the {} member (DEC-442, DEC-519)",
+            if takes_over { "later" } else { "earlier" }
+        );
+        if takes_over {
+            kept[at] = member;
+            if let Some(entry) = first.get_mut(&id) {
+                entry.1 = raw;
+            }
+        }
+    }
+    *members = kept;
+}
+
+/// Bring every member and curve sensor of a profile document to the id its device
+/// has now (`HID-c`, DEC-519), by [`device_id::resolve`](crate::hwmon::device_id::resolve).
+///
+/// A header two controls would then name stays as it was saved in both, unless one
+/// of them names it exactly: which of them was meant to drive it is not known, and
+/// a header that is not driven is shown as such. Returns the members no live
+/// header could be found for, though their device is of a kind that is followed.
+///
+/// An upload gets here before `validate` bounds it, and every id is held against
+/// every live one: a document over those bounds, which nothing accepts, is left
+/// alone.
+pub fn follow_devices(
+    doc: &mut serde_json::Value,
+    live: &crate::hwmon::device_id::LiveIds,
+) -> Vec<String> {
+    let over = |key: &str, max: usize| {
+        doc.get(key)
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| a.len() > max)
+    };
+    if over("curves", MAX_PROFILE_CURVES)
+        || over("controls", MAX_PROFILE_CONTROLS)
+        || control_members(doc).map(|m| m.len()).sum::<usize>() > MAX_PROFILE_MEMBERS
+    {
+        return Vec::new();
+    }
+    let member_id = |m: &serde_json::Value| Some(m.get("member_id")?.as_str()?.to_string());
+    // live id -> the controls that mean it
+    let mut claims: HashMap<String, std::collections::HashSet<usize>> = HashMap::new();
+    let mut moves: HashMap<String, String> = HashMap::new();
+    let mut lost = std::collections::BTreeSet::new();
+    for (control, members) in control_members(doc).enumerate() {
+        for id in members.iter().filter_map(member_id) {
+            if let Some(to) = moves.get(&id) {
+                claims.entry(to.clone()).or_default().insert(control);
+            } else if let Some(to) = live.header(&id) {
+                claims.entry(to.to_string()).or_default().insert(control);
+                if to != id {
+                    moves.insert(id, to.to_string());
+                }
+            } else if crate::hwmon::device_id::parse(&id).is_some() {
+                lost.insert(id);
+            }
+        }
+    }
+    moves.retain(|from, to| {
+        let alone = claims.get(to).is_some_and(|controls| controls.len() == 1);
+        if !alone {
+            lost.insert(from.clone());
+        }
+        alone
+    });
+    if !moves.is_empty() {
+        for members in control_members(doc) {
+            rename_members(members, false, |id| moves.get(id).cloned());
+        }
+    }
+    let curves = doc.get_mut("curves").and_then(|v| v.as_array_mut());
+    for curve in curves.into_iter().flatten() {
+        let Some(saved) = curve.get("sensor_id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if let Some(now) = live.sensor(saved).filter(|now| *now != saved) {
+            curve["sensor_id"] = serde_json::Value::String(now.to_string());
+        }
+    }
+    lost.into_iter().collect()
+}
+
 /// Load a profile from a JSON file: the boot paths' loader.
 ///
 /// The read refuses a FIFO or any other non-regular file without blocking
@@ -398,19 +489,43 @@ pub fn canonicalize_profile_document(doc: &mut serde_json::Value) {
 /// parses them with [`parse_profile`].
 ///
 /// Hwmon ids are canonicalised on the way in (DEC-442,
-/// [`canonicalize_profile_document`]); the file itself is never rewritten.
-pub fn load_profile(path: &Path) -> Result<DaemonProfile, String> {
+/// [`canonicalize_profile_document`]) and brought to the ids in `live` (DEC-519,
+/// [`follow_devices`]); the file itself is never rewritten.
+pub fn load_profile(
+    path: &Path,
+    live: &crate::hwmon::device_id::LiveIds,
+) -> Result<DaemonProfile, String> {
     let content = crate::atomic_io::read_regular_file_capped(path)
         .map_err(|e| format!("failed to read profile '{}': {e}", path.display()))?;
-    parse_profile(&content, path)
+    parse_profile(&content, path, live)
 }
 
 /// Parse and load-check a profile document read from `path`, which only names
 /// it in errors and the log. Applies the same nets as [`load_profile`].
-pub fn parse_profile(content: &str, path: &Path) -> Result<DaemonProfile, String> {
+pub fn parse_profile(
+    content: &str,
+    path: &Path,
+    live: &crate::hwmon::device_id::LiveIds,
+) -> Result<DaemonProfile, String> {
     let mut doc: serde_json::Value = serde_json::from_str(content)
         .map_err(|e| format!("failed to parse profile '{}': {e}", path.display()))?;
     canonicalize_profile_document(&mut doc);
+    let lost = follow_devices(&mut doc, live);
+    if !lost.is_empty() {
+        log::warn!(
+            "Profile '{}' names {} fan header(s) on USB or SMBus that cannot be matched to \
+             one header here for certain, and does not control them: {:?}{}. Pick them again \
+             in the profile (DEC-519)",
+            path.display(),
+            lost.len(),
+            &lost[..lost.len().min(LOST_IDS_LOGGED)],
+            if lost.len() > LOST_IDS_LOGGED {
+                " and more"
+            } else {
+                ""
+            }
+        );
+    }
     let profile: DaemonProfile = serde_json::from_value(doc)
         .map_err(|e| format!("failed to parse profile '{}': {e}", path.display()))?;
     // Recursion bound (see MAX_PROFILE_CURVES). The boot paths (CLI --profile and
@@ -430,6 +545,13 @@ pub fn parse_profile(content: &str, path: &Path) -> Result<DaemonProfile, String
             "profile '{}' has {} controls, exceeding the maximum of {MAX_PROFILE_CONTROLS}",
             path.display(),
             profile.controls.len()
+        ));
+    }
+    let members = member_count(&profile);
+    if members > MAX_PROFILE_MEMBERS {
+        return Err(format!(
+            "profile '{}' has {members} members, exceeding the maximum of {MAX_PROFILE_MEMBERS}",
+            path.display()
         ));
     }
     // DEC-249: numeric net. The count caps above stop an oversized profile from
@@ -642,6 +764,38 @@ pub const MAX_PROFILE_CURVES: usize = 256;
 /// overflowed the stack for Sync.
 pub const MAX_PROFILE_CONTROLS: usize = 256;
 
+/// Maximum number of members over all the controls of a profile (DEC-519). Every
+/// member id is held against every header ([`follow_devices`]), on a request
+/// worker; 1024 is far above any real machine's fans. Enforced by [`validate`]
+/// (`TOO_MANY_MEMBERS`) and [`load_profile`], and mirrored by the GUI.
+pub const MAX_PROFILE_MEMBERS: usize = 1024;
+
+/// How many of the ids it cannot follow a profile load names in the log.
+const LOST_IDS_LOGGED: usize = 8;
+
+fn member_count(profile: &DaemonProfile) -> usize {
+    profile.controls.iter().map(|c| c.members.len()).sum()
+}
+
+/// [SAFETY] The headers of `live` that a pump of `profile` could mean although its
+/// saved id names none of them (DEC-519): a member whose label names a pump, held
+/// against every header by
+/// [`device_id::could_mean`](crate::hwmon::device_id::could_mean). The API's pump
+/// protection and the engine's floor both read this, so what a client is told and
+/// what a fan is driven at agree.
+pub(crate) fn lost_pump_headers<'l>(
+    profile: &DaemonProfile,
+    live: impl IntoIterator<Item = &'l str>,
+) -> Vec<&'l str> {
+    let pumps = profile
+        .controls
+        .iter()
+        .flat_map(|c| &c.members)
+        .filter(|m| member_label_names_pump(m))
+        .map(|m| m.member_id.as_str());
+    crate::hwmon::device_id::could_mean(pumps, live)
+}
+
 const KNOWN_CURVE_TYPES: [&str; 7] = [
     "graph", "stepped", "linear", "flat", "trigger", "mix", "sync",
 ];
@@ -833,12 +987,14 @@ pub(crate) fn member_label_names_pump(member: &ControlMember) -> bool {
     if member.source != "hwmon" {
         return false;
     }
-    let names_pump = |label: &str| {
-        let lower = label.to_lowercase();
-        PUMP_LABEL_HINTS.iter().any(|hint| lower.contains(hint))
-    };
-    names_pump(&member.member_label)
-        || daemon_label_from_member_id(&member.member_id).is_some_and(names_pump)
+    label_hints_pump(&member.member_label)
+        || daemon_label_from_member_id(&member.member_id).is_some_and(label_hints_pump)
+}
+
+/// The pump half of [`label_hints_cpu_or_pump`], over [`PUMP_LABEL_HINTS`].
+fn label_hints_pump(label: &str) -> bool {
+    let lower = label.to_lowercase();
+    PUMP_LABEL_HINTS.iter().any(|hint| lower.contains(hint))
 }
 
 /// Whether the **user** has explicitly assigned this member's header a role
@@ -1021,6 +1177,14 @@ pub fn validate(profile: &DaemonProfile, known_sensor_ids: &HashSet<String>) -> 
             ),
         );
     }
+    let members = member_count(profile);
+    if members > MAX_PROFILE_MEMBERS {
+        report.error(
+            "controls".to_string(),
+            "TOO_MANY_MEMBERS",
+            format!("{members} members exceeds the maximum of {MAX_PROFILE_MEMBERS}"),
+        );
+    }
 
     // ── Curves ──
     for (i, curve) in profile.curves.iter().enumerate() {
@@ -1079,11 +1243,11 @@ pub fn validate(profile: &DaemonProfile, known_sensor_ids: &HashSet<String>) -> 
         check_opt_hysteresis(&mut report, &p, curve.hysteresis_c);
 
         // Sensor reference is machine-dependent → warning, never an error.
-        // A memory-module id in the other form resolves to its live module
-        // (DEC-492), exactly as the engine reads it, so it is not "missing".
+        // An id in the other form resolves to its live sensor (DEC-492, DEC-519),
+        // exactly as the engine reads it, so it is not "missing".
         if !curve.sensor_id.is_empty()
             && !known_sensor_ids.contains(&curve.sensor_id)
-            && crate::hwmon::memory_id::resolve(
+            && crate::hwmon::device_id::resolve(
                 &curve.sensor_id,
                 known_sensor_ids.iter().map(String::as_str),
                 std::iter::empty(),
@@ -1720,7 +1884,7 @@ mod tests {
         )
         .unwrap();
 
-        let profile = load_profile(&path).unwrap();
+        let profile = load_profile(&path, &Default::default()).unwrap();
         assert_eq!(profile.name, "Test Profile");
         assert_eq!(profile.id, "test");
         assert_eq!(profile.version, 3);
@@ -1733,7 +1897,7 @@ mod tests {
         let path = tmp.path().join("bad.json");
         std::fs::write(&path, "not valid json").unwrap();
 
-        let result = load_profile(&path);
+        let result = load_profile(&path, &Default::default());
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("failed to parse"));
     }
@@ -1741,7 +1905,7 @@ mod tests {
     #[test]
     fn load_profile_missing_file_fails() {
         let path = std::path::PathBuf::from("/nonexistent/path/profile.json");
-        let result = load_profile(&path);
+        let result = load_profile(&path, &Default::default());
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("failed to read"));
     }
@@ -1752,7 +1916,7 @@ mod tests {
         let path = tmp.path().join("minimal.json");
         std::fs::write(&path, r#"{"id": "min", "name": "Minimal"}"#).unwrap();
 
-        let profile = load_profile(&path).unwrap();
+        let profile = load_profile(&path, &Default::default()).unwrap();
         assert_eq!(profile.name, "Minimal");
         assert!(profile.controls.is_empty());
         assert!(profile.curves.is_empty());
@@ -1788,7 +1952,7 @@ mod tests {
         )
         .unwrap();
 
-        let profile = load_profile(&path).unwrap();
+        let profile = load_profile(&path, &Default::default()).unwrap();
         assert_eq!(profile.controls.len(), 1);
         assert_eq!(profile.controls[0].members.len(), 1);
         assert!(!profile.controls[0].members[0].fan_zero_rpm);
@@ -1821,7 +1985,7 @@ mod tests {
         )
         .unwrap();
 
-        let profile = load_profile(&path).unwrap();
+        let profile = load_profile(&path, &Default::default()).unwrap();
         assert!(profile.controls[0].members[0].fan_zero_rpm);
     }
 
@@ -1839,7 +2003,7 @@ mod tests {
         )
         .unwrap();
 
-        let profile = load_profile(&path).unwrap();
+        let profile = load_profile(&path, &Default::default()).unwrap();
         let c = &profile.controls[0];
         assert_eq!(c.mode, "curve"); // default_mode
         assert_eq!(c.manual_output_pct, 50.0); // default_manual
@@ -2610,6 +2774,21 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_may_hold_only_so_many_members() {
+        for (extra, refused) in [(0, false), (1, true)] {
+            let mut control = curve_control("ctl", "c");
+            control.members = vec![member("hwmon", "x", "x"); MAX_PROFILE_MEMBERS + extra];
+            let profile = mk_profile(vec![graph_curve("c", "cpu")], vec![control]);
+            let report = validate(&profile, &sset(&["cpu"]));
+            let found = report.errors.iter().any(|e| e.reason == "TOO_MANY_MEMBERS");
+            assert_eq!(found, refused, "validate, {extra} over");
+            let text = serde_json::to_string(&profile).unwrap();
+            let loaded = parse_profile(&text, Path::new("p.json"), &Default::default());
+            assert_eq!(loaded.is_err(), refused, "load, {extra} over");
+        }
+    }
+
+    #[test]
     fn load_profile_rejects_oversized_profile() {
         // The load-time net. The boot paths (CLI --profile, persisted-state
         // restore) skip validate(), so an oversized profile already on disk must
@@ -2626,7 +2805,7 @@ mod tests {
         )
         .unwrap();
 
-        let err = load_profile(&path).unwrap_err();
+        let err = load_profile(&path, &Default::default()).unwrap_err();
         assert!(
             err.contains("exceeding the maximum"),
             "unexpected error: {err}"
@@ -2646,7 +2825,8 @@ mod tests {
         )
         .unwrap();
 
-        let loaded = load_profile(&path).expect("a profile exactly at the cap must load");
+        let loaded = load_profile(&path, &Default::default())
+            .expect("a profile exactly at the cap must load");
         assert_eq!(loaded.curves.len(), MAX_PROFILE_CURVES);
     }
 
@@ -2669,7 +2849,7 @@ mod tests {
         )
         .unwrap();
 
-        let err = load_profile(&path).unwrap_err();
+        let err = load_profile(&path, &Default::default()).unwrap_err();
         assert!(
             err.contains("step_up_pct") && err.contains("between 0 and 100"),
             "error must name the offending field: {err}"
@@ -2696,7 +2876,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(load_profile(&path).is_ok());
+        assert!(load_profile(&path, &Default::default()).is_ok());
     }
 
     #[test]
@@ -2832,7 +3012,7 @@ mod tests {
         )
         .unwrap();
 
-        let err = load_profile(&path).unwrap_err();
+        let err = load_profile(&path, &Default::default()).unwrap_err();
         assert!(
             err.contains("controls") && err.contains("exceeding the maximum"),
             "unexpected error: {err}"
@@ -2852,7 +3032,8 @@ mod tests {
         )
         .unwrap();
 
-        let loaded = load_profile(&path).expect("controls exactly at the cap must load");
+        let loaded = load_profile(&path, &Default::default())
+            .expect("controls exactly at the cap must load");
         assert_eq!(loaded.controls.len(), MAX_PROFILE_CONTROLS);
     }
 
@@ -3170,7 +3351,9 @@ mod tests {
             ("CPU_FAN", "Rear", "CPU_FAN"),
             ("Rear", "AIO Pump", "AIO Pump"),
             ("Rear", "Front", "Front"),
-            ("Pump", "CPU", "CPU"),
+            ("Pump", "CPU", "Pump"),
+            ("CPU", "Pump", "Pump"),
+            ("CPU", "CPU_FAN", "CPU_FAN"),
         ] {
             let members = two_spellings(bare, suffixed);
             assert_eq!(members.len(), 1, "{bare}/{suffixed}");
@@ -3232,7 +3415,7 @@ mod tests {
         .to_string();
         std::fs::write(&path, &text).unwrap();
 
-        let profile = load_profile(&path).unwrap();
+        let profile = load_profile(&path, &Default::default()).unwrap();
         let ids: Vec<&str> = profile.controls[0]
             .members
             .iter()

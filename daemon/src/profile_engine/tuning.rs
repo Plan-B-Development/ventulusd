@@ -176,7 +176,8 @@ pub(crate) fn member_effective_floor(
 /// computes for identify and every diagnostic (`roles::is_pump_protected`): the
 /// inferred role, the resolved role, or a profile label naming a pump. Here the
 /// profile term is this member's own label, since the member IS the profile's
-/// binding. One union, so the engine and the diagnostics agree on which headers
+/// binding, or [`HeaderFacts::profile_pump`]: another member that names a pump and
+/// could mean this header (DEC-519). One union, so the engine and the diagnostics agree on which headers
 /// are pumps and therefore on which get the DC floor.
 ///
 /// With empty `header_facts` (the parity oracle, or a contended controller at
@@ -205,7 +206,7 @@ pub(crate) fn member_pump_floor(
     let is_pump = crate::hwmon::roles::is_pump_protected(
         assigned_roles.get(&member.member_id).copied(),
         facts.inferred_role,
-        crate::profile::member_label_names_pump(member),
+        crate::profile::member_label_names_pump(member) || facts.profile_pump,
     );
     is_pump.then(|| crate::profile::pump_floor_pct(facts.pwm_mode))
 }

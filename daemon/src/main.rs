@@ -363,6 +363,7 @@ use ventulusd::daemon_state;
 use ventulusd::health::cache::{StateCache, MAX_SUPERVISABLE_POLL_INTERVAL_MS};
 use ventulusd::health::history::HistoryRing;
 use ventulusd::health::staleness::StalenessConfig;
+use ventulusd::hwmon::device_id::LiveIds;
 use ventulusd::hwmon::gpu_fan::{PmfwHandBack, PMFW_RECORD_FILE_NAME};
 use ventulusd::hwmon::handback::{self, HandBackLedger, HandBackOutcome};
 use ventulusd::hwmon::lease::LeaseManager;
@@ -1174,16 +1175,22 @@ impl ProfileRequest {
     /// A name is looked up as `GET /profiles/{id}` is, through the confined
     /// reader: root chose the name, but the directory holding the file may be
     /// a user's (FFA-a). A `--profile-file` path is root's choice outright.
-    fn load(&self, search_dirs: &[PathBuf]) -> Result<Option<DaemonProfile>, String> {
+    fn load(
+        &self,
+        search_dirs: &[PathBuf],
+        live: &LiveIds,
+    ) -> Result<Option<DaemonProfile>, String> {
         match self {
             Self::CliName(name) | Self::EnvName(name) => {
                 match ventulusd::profile_store::read_by_id(search_dirs, name) {
-                    Some((path, content)) => profile::parse_profile(&content, &path).map(Some),
+                    Some((path, content)) => {
+                        profile::parse_profile(&content, &path, live).map(Some)
+                    }
                     None => Ok(None),
                 }
             }
             Self::CliFile(path) if !path.exists() => Ok(None),
-            Self::CliFile(path) => profile::load_profile(path).map(Some),
+            Self::CliFile(path) => profile::load_profile(path, live).map(Some),
         }
     }
 }
@@ -1283,13 +1290,14 @@ fn resolve_startup_profile(
 fn resolve_initial_profile(
     search_dirs: &[PathBuf],
     cli: Option<&ProfileRequest>,
+    live: &LiveIds,
 ) -> Option<DaemonProfile> {
     let env = std::env::var("OPENFAN_PROFILE").ok();
     resolve_startup_profile(
         &profile_requests(cli, env.as_deref()),
         &daemon_state::load_state(),
-        |request| load_requested_profile(search_dirs, request),
-        |path| load_persisted_profile(search_dirs, path),
+        |request| load_requested_profile(search_dirs, request, live),
+        |path| load_persisted_profile(search_dirs, path, live),
     )
 }
 
@@ -1298,23 +1306,30 @@ fn resolve_initial_profile(
 fn load_requested_profile(
     search_dirs: &[PathBuf],
     request: &ProfileRequest,
+    live: &LiveIds,
 ) -> Result<Option<DaemonProfile>, String> {
     let dirs = search_dirs.to_vec();
     let owned = request.clone();
-    bounded_boot_read(request.describe(), move || owned.load(&dirs))
+    let live = live.clone();
+    bounded_boot_read(request.describe(), move || owned.load(&dirs, &live))
 }
 
 /// Load the saved profile (FFA-a): read through the confined search-dir reader,
 /// as an activation by path is, because a client chose that path. A plain read
 /// would follow a link the client put there after activating, and have root
 /// open whatever it names.
-fn load_persisted_profile(search_dirs: &[PathBuf], path: &Path) -> Result<DaemonProfile, String> {
+fn load_persisted_profile(
+    search_dirs: &[PathBuf],
+    path: &Path,
+    live: &LiveIds,
+) -> Result<DaemonProfile, String> {
     let dirs = search_dirs.to_vec();
+    let live = live.clone();
     let path = path.to_path_buf();
     bounded_boot_read(path.display().to_string(), move || {
         use ventulusd::profile_store::{read_by_path, PathReadError};
         match read_by_path(&dirs, &path) {
-            Ok((real, content)) => profile::parse_profile(&content, &real),
+            Ok((real, content)) => profile::parse_profile(&content, &real, &live),
             Err(PathReadError::NotFound) => Err(format!("{} no longer exists", path.display())),
             Err(PathReadError::OutsideSearchDirs) => Err(format!(
                 "{} is not directly inside a profile search directory",
@@ -2799,6 +2814,18 @@ async fn async_main(cli: CliOptions) {
         }
     };
 
+    // The headers there are, for everything below that was saved under an id a
+    // device may no longer have (DEC-519). No sensor has been read yet: a curve's
+    // is followed when the curve is evaluated.
+    let live_ids = LiveIds {
+        headers: header_registry
+            .headers()
+            .iter()
+            .map(|h| h.id.clone())
+            .collect(),
+        ..Default::default()
+    };
+
     // AIO Phase 8 Batch 1 (§6.3): load the persisted PWM to tach relationships
     // and drop any whose header discovery can no longer see, on a chip it did
     // see (`PTR-af`: a chip with no headers this boot — its driver not loaded
@@ -2814,12 +2841,8 @@ async fn async_main(cli: CliOptions) {
     let control_paths_at_boot = {
         let dir = ventulusd::daemon_state::state_dir_path();
         let loaded = ventulusd::control_paths::load_from(&dir);
-        let live: Vec<String> = header_registry
-            .headers()
-            .iter()
-            .map(|h| h.id.clone())
-            .collect();
-        let pruned = ventulusd::api::handlers::discovery::prune_store_to_live(&loaded, &live);
+        let pruned =
+            ventulusd::api::handlers::discovery::prune_store_to_live(&loaded, &live_ids.headers);
         if pruned != loaded {
             if let Err(e) = ventulusd::control_paths::save_to(&dir, &pruned) {
                 log::warn!("could not rewrite the pruned control-path store: {e}");
@@ -2833,16 +2856,11 @@ async fn async_main(cli: CliOptions) {
     let pwm_verification_at_boot = {
         let dir = ventulusd::daemon_state::state_dir_path();
         let mut loaded = ventulusd::pwm_verification::load_from(&dir);
-        let live: Vec<String> = header_registry
-            .headers()
-            .iter()
-            .map(|h| h.id.clone())
-            .collect();
-        let dropped = loaded.prune_to_live(&live);
-        if dropped > 0 {
+        let changed = loaded.prune_to_live(&live_ids.headers);
+        if changed > 0 {
             log::info!(
-                "PWM verification store: dropped {dropped} record(s) whose header is no longer \
-                 present"
+                "PWM verification store: {changed} record(s) moved with their header or dropped \
+                 because it is no longer present"
             );
             if let Err(e) = ventulusd::pwm_verification::save_to(&dir, &loaded) {
                 log::warn!("could not rewrite the pruned PWM verification store: {e}");
@@ -2856,12 +2874,7 @@ async fn async_main(cli: CliOptions) {
     let pwm_baselines_at_boot = {
         let dir = ventulusd::daemon_state::state_dir_path();
         let mut loaded = ventulusd::pwm_baselines::load_from(&dir);
-        let live: Vec<String> = header_registry
-            .headers()
-            .iter()
-            .map(|h| h.id.clone())
-            .collect();
-        if loaded.prune_to_live(&live) > 0 {
+        if loaded.prune_to_live(&live_ids.headers) > 0 {
             if let Err(e) = ventulusd::pwm_baselines::save_to(&dir, &loaded) {
                 log::warn!("could not rewrite the pruned PWM baseline store: {e}");
             }
@@ -2903,7 +2916,8 @@ async fn async_main(cli: CliOptions) {
     );
 
     // ── Profile loading (CLI > env > persisted state > none) ────────
-    let initial_profile = resolve_initial_profile(&profile_search_dirs, cli.profile.as_ref());
+    let initial_profile =
+        resolve_initial_profile(&profile_search_dirs, cli.profile.as_ref(), &live_ids);
     let active_profile: Arc<Mutex<Option<DaemonProfile>>> = Arc::new(Mutex::new(initial_profile));
 
     // Detect the graphics cards, read once here so the first tick already has
@@ -2982,7 +2996,7 @@ async fn async_main(cli: CliOptions) {
         // restart — an unrecognised token is dropped with a warning rather than
         // failing the load (see `header_roles_parsed`).
         header_roles: Arc::new(parking_lot::RwLock::new(Arc::new(
-            runtime_cfg.header_roles_parsed(),
+            runtime_cfg.header_roles_for(&live_ids.headers),
         ))),
         // AIO-MB Phase 4: topology from the top-level `[[cooling_devices]]`
         // array. Sanitised on read, so one bad hand-edited device costs only
@@ -4737,7 +4751,8 @@ mod tests {
             active_profile_path: Some(path.display().to_string()),
         };
         assert!(
-            resolve_persisted_profile(&state, profile::load_profile).is_none(),
+            resolve_persisted_profile(&state, |p| profile::load_profile(p, &LiveIds::default()))
+                .is_none(),
             "a corrupt persisted profile must fail safe to no-profile"
         );
     }
@@ -4764,7 +4779,14 @@ mod tests {
             active_profile_id: Some("x".into()),
             active_profile_path: Some(dir.path().join("gone.json").display().to_string()),
         };
-        assert!(resolve_persisted_profile(&state, |p| load_persisted_profile(&dirs, p)).is_none());
+        assert!(
+            resolve_persisted_profile(&state, |p| load_persisted_profile(
+                &dirs,
+                p,
+                &LiveIds::default()
+            ))
+            .is_none()
+        );
     }
 
     #[test]
@@ -4788,11 +4810,25 @@ mod tests {
         };
         // Precondition: a regular file at the saved path is restored.
         std::fs::copy(&target, &saved).unwrap();
-        assert!(resolve_persisted_profile(&state, |p| load_persisted_profile(&dirs, p)).is_some());
+        assert!(
+            resolve_persisted_profile(&state, |p| load_persisted_profile(
+                &dirs,
+                p,
+                &LiveIds::default()
+            ))
+            .is_some()
+        );
 
         std::fs::remove_file(&saved).unwrap();
         std::os::unix::fs::symlink(&target, &saved).unwrap();
-        assert!(resolve_persisted_profile(&state, |p| load_persisted_profile(&dirs, p)).is_none());
+        assert!(
+            resolve_persisted_profile(&state, |p| load_persisted_profile(
+                &dirs,
+                p,
+                &LiveIds::default()
+            ))
+            .is_none()
+        );
     }
 
     #[test]
@@ -5358,8 +5394,8 @@ mod tests {
         resolve_startup_profile(
             requests,
             state,
-            |request| load_requested_profile(&dirs, request),
-            |path| load_persisted_profile(&dirs, path),
+            |request| load_requested_profile(&dirs, request, &LiveIds::default()),
+            |path| load_persisted_profile(&dirs, path, &LiveIds::default()),
         )
         .map(|p| p.id)
     }

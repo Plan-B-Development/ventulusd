@@ -11,8 +11,14 @@ rename. Version numbers carry on from Control-OFC.
   restart.** This covers a motherboard chip whose driver was reloaded and a USB device plugged back into
   the same port. Its fans keep their roles and settings, and stopping the daemon still returns them to
   what they were doing before it first took them. A different chip, or another USB port, is never assumed
-  to be the same device. After a re-plug, a USB cooler's liquid temperature can appear as a new sensor, so
-  choose it again in the curves that used it.
+  to be the same device.
+- **USB coolers, fan hubs and SMBus fan chips keep their settings across re-plugs and restarts.** Their
+  fans and sensors were named with a number Linux can change, so profiles, roles and curves could lose
+  them. They are now named by the port they are on, and what you saved moves over by itself. Two cases
+  need you to pick the fans and sensors again in the profile: you have two identical devices, or you
+  move one to another USB port. Until then those fans are not controlled, and a fan you assigned as a
+  pump stays protected from being stopped. If you go back to an older daemon, activate your profile
+  again and set the pump role again.
 
 ### Fixed
 

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::HwmonError;
 
-use super::util::{device_id_from_path, log_skipped_chip, read_sysfs_string};
+use super::util::{log_skipped_chip, read_sysfs_string};
 
 /// A monitor-only fan tachometer: an hwmon `fanN_input` with no matching
 /// `pwmN` control, or on a chip whose numbers pair nothing
@@ -125,7 +125,7 @@ fn discover_device_monitor_only_fans(
         return Ok(Vec::new());
     }
 
-    let device_id = resolve_device_id(hwmon_dir);
+    let device_id = crate::hwmon::device_id::device_id(&chip_name, hwmon_dir);
 
     // Enumerate fanN_input files (fan1_input, fan2_input, ...).
     let entries = std::fs::read_dir(hwmon_dir).map_err(|e| HwmonError::ReadError {
@@ -189,29 +189,6 @@ fn read_fan_label(hwmon_dir: &Path, fan_index: u8) -> String {
 /// (`hwmon:<chip>:<device_id>:fan<N>:<label>`), with no hwmon index.
 fn build_stable_id(chip_name: &str, device_id: &str, fan_index: u8, label: &str) -> String {
     format!("hwmon:{chip_name}:{device_id}:fan{fan_index}:{label}")
-}
-
-/// Resolve the stable device ID from the sysfs `device` symlink. Kept local
-/// (mirrors the private `pwm_discovery::resolve_device_id` / the inline logic in
-/// `discovery`) rather than widening a private helper's visibility for one
-/// caller — the existing code already carries two copies of this pattern.
-fn resolve_device_id(hwmon_dir: &Path) -> String {
-    let device_link = hwmon_dir.join("device");
-    if device_link.exists() {
-        let resolved = std::fs::read_link(&device_link)
-            .or_else(|_| std::fs::canonicalize(&device_link))
-            .unwrap_or_else(|e| {
-                log::warn!(
-                    "Could not resolve device symlink for {}: {}",
-                    hwmon_dir.display(),
-                    e
-                );
-                std::path::PathBuf::from("unknown")
-            });
-        device_id_from_path(&resolved)
-    } else {
-        "nodev".to_string()
-    }
 }
 
 #[cfg(test)]

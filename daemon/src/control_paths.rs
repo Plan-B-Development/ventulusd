@@ -126,15 +126,24 @@ impl ControlPathStore {
         self.records.insert(record.header_id.clone(), record);
     }
 
-    /// Drop every record whose header is no longer discoverable (§6.3), on a
-    /// chip discovery saw — never on an empty discovery (`PTR-af`,
-    /// `chip_name::prune_to_live_chips`).
+    /// Move every record to the id its header has now (`HID-c`, DEC-519), then
+    /// drop each whose header is no longer discoverable, on a chip discovery saw —
+    /// never on an empty discovery (`PTR-af`, `chip_name::prune_to_live_chips`). In
+    /// that order, or the drop would take every record that was about to move.
     ///
-    /// Returns how many were dropped, so the caller can decide whether the store
-    /// needs rewriting — a prune that changed nothing must not cost a disk write
-    /// on every boot.
+    /// Returns how many it moved or dropped: an unchanged store costs no disk write
+    /// at boot.
     pub fn prune_to_live(&mut self, live_header_ids: &[String]) -> usize {
-        crate::hwmon::chip_name::prune_to_live_chips(&mut self.records, live_header_ids)
+        use crate::hwmon::device_id::{carry, rekey_to_live};
+        let moved = rekey_to_live(&mut self.records, live_header_ids, |from, to, r| {
+            r.header_id = to.to_string();
+            for tach in &mut r.tach_ids {
+                if let Some(now) = carry(from, to, tach) {
+                    *tach = now;
+                }
+            }
+        });
+        moved + crate::hwmon::chip_name::prune_to_live_chips(&mut self.records, live_header_ids)
     }
 }
 
@@ -311,5 +320,64 @@ mod tests {
         let loaded = load_from(dir.path());
         assert_eq!(loaded.records.len(), 1);
         assert_eq!(loaded.get(canonical).unwrap().run_id, "after-rebuild");
+    }
+
+    /// `HID-c` / DEC-519: the boot prune deletes what names no live header, and a
+    /// record of a USB hub is saved under an id the hub no longer has. Loaded and
+    /// pruned as `main.rs` does it, for all three stores.
+    #[test]
+    fn a_record_moves_with_its_device_before_the_boot_prune() {
+        let old = "hwmon:nzxtsmart2:0003:1E71:2007.000A:pwm1:pwm1";
+        let twin = "hwmon:nzxtsmart2:0003:1E71:2007.0003:pwm1:pwm1";
+        let now = "hwmon:nzxtsmart2:usb-1e71-2007-0000-15-00.0-p2-i0:pwm1:pwm1";
+        let live = [now.to_string()];
+
+        let mut store = ControlPathStore::default();
+        let mut saved = record(old, &old.replace("pwm1:pwm1", "fan1:fan1"), "r1");
+        saved.tach_ids.push("hwmon:it8696:it87.2624:fan2:x".into());
+        store.records.insert(old.into(), saved.clone());
+        assert_eq!(store.prune_to_live(&live), 1);
+        let moved = store.get(now).expect("the record moved with its header");
+        assert_eq!(moved.header_id, now);
+        assert_eq!(
+            moved.tach_ids,
+            [
+                now.replace("pwm1:pwm1", "fan1:fan1").as_str(),
+                "hwmon:it8696:it87.2624:fan2:x"
+            ]
+        );
+        assert_eq!(store.prune_to_live(&live), 0, "nothing left to do");
+
+        // Two records for one header: neither is believed.
+        let mut store = ControlPathStore::default();
+        store.records.insert(old.into(), saved.clone());
+        store.records.insert(twin.into(), saved);
+        assert_eq!(store.prune_to_live(&live), 2);
+        assert!(store.records.is_empty());
+
+        let mut store = crate::pwm_verification::PwmVerificationStore::default();
+        store.records.insert(
+            old.into(),
+            serde_json::from_value(serde_json::json!({
+                "header_id": old, "state": "verified", "method": "m", "result": "effective",
+                "run_id": "r", "verified_unix_ms": 1,
+            }))
+            .unwrap(),
+        );
+        store.prune_to_live(&live);
+        assert_eq!(store.get(now).map(|r| r.header_id.as_str()), Some(now));
+
+        let mut store = crate::pwm_baselines::PwmBaselineStore::default();
+        store.records.insert(
+            old.into(),
+            serde_json::from_value(serde_json::json!({
+                "header_id": old, "points": [], "min_rpm": null, "max_rpm": null,
+                "worst_cv_pct": null, "bidirectional": false, "run_id": "r",
+                "validated_unix_ms": 1, "runs": 1,
+            }))
+            .unwrap(),
+        );
+        store.prune_to_live(&live);
+        assert_eq!(store.get(now).map(|r| r.header_id.as_str()), Some(now));
     }
 }

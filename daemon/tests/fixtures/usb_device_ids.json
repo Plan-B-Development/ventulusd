@@ -1,0 +1,436 @@
+{
+  "_comment": "DEC-519 cross-stack oracle: ids of hwmon devices on USB (HID) and SMBus. Byte-identical copies live in ventulus/tests/fixtures/ and ventulusd/daemon/tests/fixtures/; parity.yml in both repos fails on drift. `parse` pins the forms of the device segment. Legacy USB `0003:<VID>:<PID>.<counter>` and legacy SMBus `<bus>-<addr4>` hold a number the kernel assigns; stable USB `usb-<vid>-<pid>-<controller>-p<port path>-i<interface>` and stable SMBus `i2c-<controller>[-p<N>|-ch<K>]...-<addr4>` do not, and hold no colon. `resolve` pins the rule a saved id follows its device by: a live id stays; otherwise every other id with the same chip, bus, model (VID:PID, or the SMBus address) and tail is a candidate, live or `unavailable`, in either form; it moves only when there is exactly one, it is live and it is of the OTHER form. Memory-module ids (memory_sensor_ids.json) keep their own forms and the same rule. `unavailable` defaults to []; an id in it that sits on another device of the same chip and model stops the move whatever its tail, so clients pass the header ids there for a sensor. `meet`: two members of one control that end on one header, `moved` being the label of the one saved under an old id and `live` of the one that names the header; the label that is kept, in whichever order they are saved.",
+  "parse": [
+    {
+      "id": "hwmon:kraken2023elite:0003:1E71:300C.000A:pwm1:pump",
+      "expect": {
+        "chip": "kraken2023elite",
+        "bus": "usb",
+        "legacy": true,
+        "model": "1e71:300c",
+        "tail": "pwm1:pump"
+      }
+    },
+    {
+      "id": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump",
+      "expect": {
+        "chip": "kraken2023elite",
+        "bus": "usb",
+        "legacy": false,
+        "model": "1e71:300c",
+        "tail": "pwm1:pump"
+      }
+    },
+    {
+      "id": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p4.3-i1:coolant temp",
+      "expect": {
+        "chip": "kraken2023elite",
+        "bus": "usb",
+        "legacy": false,
+        "model": "1e71:300c",
+        "tail": "coolant temp"
+      }
+    },
+    {
+      "id": "hwmon:nzxtsmart2:usb-1e71-2007-0000-15-00.0-p4.2.1-i0:pwm3:FAN 3: rear",
+      "expect": {
+        "chip": "nzxtsmart2",
+        "bus": "usb",
+        "legacy": false,
+        "model": "1e71:2007",
+        "tail": "pwm3:FAN 3: rear"
+      }
+    },
+    {
+      "id": "hwmon:nzxtsmart2:usb-1e71-2007-xhci-hcd.0.auto-p1-i0:fan1:fan1",
+      "expect": {
+        "chip": "nzxtsmart2",
+        "bus": "usb",
+        "legacy": false,
+        "model": "1e71:2007",
+        "tail": "fan1:fan1"
+      }
+    },
+    {
+      "id": "hwmon:nct7802:8-002e:pwm1:pwm1",
+      "expect": {
+        "chip": "nct7802",
+        "bus": "i2c",
+        "legacy": true,
+        "model": "002e",
+        "tail": "pwm1:pwm1"
+      }
+    },
+    {
+      "id": "hwmon:nct7802:i2c-0000-00-14.0-p0-002e:pwm1:pwm1",
+      "expect": {
+        "chip": "nct7802",
+        "bus": "i2c",
+        "legacy": false,
+        "model": "002e",
+        "tail": "pwm1:pwm1"
+      }
+    },
+    {
+      "id": "hwmon:w83795g:i2c-0000-00-1f.4-ch1-002f:temp1",
+      "expect": {
+        "chip": "w83795g",
+        "bus": "i2c",
+        "legacy": false,
+        "model": "002f",
+        "tail": "temp1"
+      }
+    },
+    {
+      "id": "hwmon:w83795g:i2c-0000-00-1f.3-002f:temp1",
+      "expect": {
+        "chip": "w83795g",
+        "bus": "i2c",
+        "legacy": false,
+        "model": "002f",
+        "tail": "temp1"
+      }
+    },
+    {
+      "id": "hwmon:it8696:it87.2624:pwm1:pwm1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:k10temp:0000:00:18.3:Tctl",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:0005:054C:0CE6.0003:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:0003:1E71:300C:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:0003:1E71:300C.00:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:0003:1E71:300C.000A",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:0003:1E71:300C.000A:",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:0003:1E71:300C.000A\n:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:usb-1e71-300c-0000-15-00.0-p2:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:usb-1e71-300c-p2-i1:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:usb-1E71-300C-0000-15-00.0-p2-i1:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:usb-1e71-300c-0000-15-00.0-p2.-i1:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:8-02e:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:i2c-8-002e:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:i2c-002e:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:x:i2c-ITE8800:00:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:spd5118:21-0051:temp1",
+      "expect": null
+    },
+    {
+      "id": "hwmon:spd5118:0000:00:14.0-p0-0051:temp1",
+      "expect": null
+    },
+    {
+      "id": "openfan:ch03",
+      "expect": null
+    }
+  ],
+  "resolve": [
+    {
+      "why": "a USB header follows its device to the stable form",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:pwm1:pump",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump",
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm2:fan",
+        "hwmon:it8696:it87.2624:pwm1:pwm1"
+      ],
+      "expect": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump"
+    },
+    {
+      "why": "a coolant sensor follows by the same rule",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:coolant temp",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+      ],
+      "expect": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+    },
+    {
+      "why": "a daemon downgrade: the stable id follows back",
+      "saved": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump",
+      "live": [
+        "hwmon:kraken2023elite:0003:1E71:300C.0001:pwm1:pump"
+      ],
+      "expect": "hwmon:kraken2023elite:0003:1E71:300C.0001:pwm1:pump"
+    },
+    {
+      "why": "a live id stays as it is",
+      "saved": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump",
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p4.3-i1:pwm1:pump"
+      ],
+      "expect": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump"
+    },
+    {
+      "why": "two identical coolers: refuse",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:pwm1:pump",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump",
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p4.3-i1:pwm1:pump"
+      ],
+      "expect": null
+    },
+    {
+      "why": "moved to another port: stable to stable never moves",
+      "saved": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p4.3-i1:pwm1:pump"
+      ],
+      "expect": null
+    },
+    {
+      "why": "legacy to legacy never moves: the counter says nothing",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:pwm1:pump",
+      "live": [
+        "hwmon:kraken2023elite:0003:1E71:300C.0001:pwm1:pump"
+      ],
+      "expect": null
+    },
+    {
+      "why": "a same-form twin is a candidate too, so refuse",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:pwm1:pump",
+      "live": [
+        "hwmon:kraken2023elite:0003:1E71:300C.0001:pwm1:pump",
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump"
+      ],
+      "expect": null
+    },
+    {
+      "why": "another model is another device",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:pwm1:pump",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-3012-0000-15-00.0-p2-i1:pwm1:pump"
+      ],
+      "expect": null
+    },
+    {
+      "why": "another chip name is another device",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:pwm1:pump",
+      "live": [
+        "hwmon:kraken2023:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump"
+      ],
+      "expect": null
+    },
+    {
+      "why": "another channel of the same device is another header",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:pwm1:pump",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm2:pump"
+      ],
+      "expect": null
+    },
+    {
+      "why": "another label is another header",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:pwm1:pump",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pwm1"
+      ],
+      "expect": null
+    },
+    {
+      "why": "an SMBus header follows its chip to the stable form",
+      "saved": "hwmon:nct7802:8-002e:pwm1:pwm1",
+      "live": [
+        "hwmon:nct7802:i2c-0000-00-14.0-p0-002e:pwm1:pwm1"
+      ],
+      "expect": "hwmon:nct7802:i2c-0000-00-14.0-p0-002e:pwm1:pwm1"
+    },
+    {
+      "why": "an SMBus chip at another address is another chip",
+      "saved": "hwmon:nct7802:8-002e:pwm1:pwm1",
+      "live": [
+        "hwmon:nct7802:i2c-0000-00-14.0-p0-002f:pwm1:pwm1"
+      ],
+      "expect": null
+    },
+    {
+      "why": "the same address on two adapters: refuse",
+      "saved": "hwmon:nct7802:8-002e:pwm1:pwm1",
+      "live": [
+        "hwmon:nct7802:i2c-0000-00-14.0-p0-002e:pwm1:pwm1",
+        "hwmon:nct7802:i2c-0000-00-14.0-p2-002e:pwm1:pwm1"
+      ],
+      "expect": null
+    },
+    {
+      "why": "a quarantined twin still counts",
+      "saved": "hwmon:nct7802:8-002e:temp1",
+      "live": [
+        "hwmon:nct7802:i2c-0000-00-14.0-p0-002e:temp1"
+      ],
+      "unavailable": [
+        "hwmon:nct7802:i2c-0000-00-14.0-p2-002e:temp1"
+      ],
+      "expect": null
+    },
+    {
+      "why": "the only match is quarantined: nothing live to move to",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:coolant temp",
+      "live": [],
+      "unavailable": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+      ],
+      "expect": null
+    },
+    {
+      "why": "an id listed both live and unavailable counts once, as live",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:coolant temp",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+      ],
+      "unavailable": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+      ],
+      "expect": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+    },
+    {
+      "why": "a header on a second identical cooler, whose sensor is gone, stops the move",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:coolant temp",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+      ],
+      "unavailable": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump",
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p4.3-i1:pwm1:pump"
+      ],
+      "expect": null
+    },
+    {
+      "why": "a header on the cooler itself does not",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:coolant temp",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+      ],
+      "unavailable": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm1:pump",
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:pwm2:fan",
+        "hwmon:it8696:it87.2624:pwm1:pwm1"
+      ],
+      "expect": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+    },
+    {
+      "why": "nor does one on another model",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:coolant temp",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+      ],
+      "unavailable": [
+        "hwmon:kraken2023elite:usb-1e71-3012-0000-15-00.0-p4-i1:pwm1:pump"
+      ],
+      "expect": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+    },
+    {
+      "why": "a live id stays whatever else is known",
+      "saved": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp",
+      "live": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+      ],
+      "unavailable": [
+        "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p4.3-i1:pwm1:pump"
+      ],
+      "expect": "hwmon:kraken2023elite:usb-1e71-300c-0000-15-00.0-p2-i1:coolant temp"
+    },
+    {
+      "why": "a memory module keeps its own forms",
+      "saved": "hwmon:spd5118:21-0051:temp1",
+      "live": [
+        "hwmon:spd5118:0000:00:14.0-p0-0051:temp1"
+      ],
+      "expect": "hwmon:spd5118:0000:00:14.0-p0-0051:temp1"
+    },
+    {
+      "why": "an id on no numbered bus is never moved",
+      "saved": "hwmon:it8696:it87.2624:pwm1:pwm1",
+      "live": [
+        "hwmon:it8696:it87.2656:pwm1:pwm1"
+      ],
+      "expect": null
+    },
+    {
+      "why": "nothing live, nothing to move to",
+      "saved": "hwmon:kraken2023elite:0003:1E71:300C.000A:pwm1:pump",
+      "live": [],
+      "expect": null
+    }
+  ],
+  "meet": [
+    {
+      "moved": "Pump",
+      "live": "Front",
+      "keep": "Pump"
+    },
+    {
+      "moved": "Front",
+      "live": "Pump",
+      "keep": "Pump"
+    },
+    {
+      "moved": "Pump",
+      "live": "CPU fan",
+      "keep": "Pump"
+    },
+    {
+      "moved": "CPU fan",
+      "live": "AIO",
+      "keep": "AIO"
+    },
+    {
+      "moved": "CPU fan",
+      "live": "Front",
+      "keep": "CPU fan"
+    },
+    {
+      "moved": "Rear",
+      "live": "Front",
+      "keep": "Front"
+    },
+    {
+      "moved": "CPU pump",
+      "live": "AIO",
+      "keep": "AIO"
+    }
+  ]
+}

@@ -158,11 +158,20 @@ impl PwmVerificationStore {
         self.records.insert(record.header_id.clone(), record);
     }
 
-    /// Drop every record whose header is no longer discoverable, on a chip
-    /// discovery saw (`PTR-af`, `chip_name::prune_to_live_chips`). Returns how
-    /// many went, so an unchanged store costs no disk write at boot.
+    /// Move every record to the id its header has now (`HID-c`, DEC-519), then
+    /// drop each whose header is no longer discoverable, on a chip discovery saw —
+    /// never on an empty discovery (`PTR-af`, `chip_name::prune_to_live_chips`). In
+    /// that order, or the drop would take every record that was about to move.
+    ///
+    /// Returns how many it moved or dropped: an unchanged store costs no disk write
+    /// at boot.
     pub fn prune_to_live(&mut self, live_header_ids: &[String]) -> usize {
-        crate::hwmon::chip_name::prune_to_live_chips(&mut self.records, live_header_ids)
+        let moved = crate::hwmon::device_id::rekey_to_live(
+            &mut self.records,
+            live_header_ids,
+            |_, to, r| r.header_id = to.to_string(),
+        );
+        moved + crate::hwmon::chip_name::prune_to_live_chips(&mut self.records, live_header_ids)
     }
 
     /// `(verified, failed)` among `header_ids` — the readiness item's inputs.

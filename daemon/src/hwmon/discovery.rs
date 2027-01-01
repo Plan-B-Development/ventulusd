@@ -330,11 +330,6 @@ fn build_stable_id(chip_name: &str, device_id: &str, label: &str) -> String {
     format!("hwmon:{chip_name}:{device_id}:{label}")
 }
 
-/// Extract a short device identifier from the sysfs device path.
-///
-/// For PCI devices: extracts the PCI address (e.g. `0000:03:00.0`).
-use super::util::device_id_from_path;
-
 /// The outcome of one discovery pass, including whether it was COMPLETE.
 ///
 /// [SAFETY] DEC-272 round 2. A per-chip failure is logged and skipped so one bad
@@ -461,31 +456,6 @@ pub fn discover_sensors_reporting_skips(
     })
 }
 
-/// The `device_id` half of a chip's stable ids, from its hwmon directory alone.
-///
-/// Extracted so the SKIP path can derive the same value the success path would
-/// have: a chip whose `name` will not read never reaches `discover_device_sensors`'
-/// body, but its already-cached sensor ids still embed this, which is what lets
-/// `polling.rs` protect exactly that chip's readings from eviction and no others.
-pub(crate) fn device_id_for_hwmon_dir(hwmon_dir: &Path) -> String {
-    let device_link = hwmon_dir.join("device");
-    if device_link.exists() {
-        let resolved = std::fs::read_link(&device_link)
-            .or_else(|_| std::fs::canonicalize(&device_link))
-            .unwrap_or_else(|e| {
-                log::warn!(
-                    "Could not resolve device symlink for {}: {}",
-                    hwmon_dir.display(),
-                    e
-                );
-                std::path::PathBuf::from("unknown")
-            });
-        device_id_from_path(&resolved)
-    } else {
-        "nodev".to_string()
-    }
-}
-
 /// Discover temperature sensors for a single hwmon device directory.
 fn discover_device_sensors(
     hwmon_dir: &Path,
@@ -497,11 +467,7 @@ fn discover_device_sensors(
     // built below match the ones saved before that driver's rename (DEC-442).
     let chip_name = crate::hwmon::chip_name::read_chip_name(hwmon_dir)?.canonical;
 
-    // DEC-492: a memory-module sensor is named by its SMBus controller, port and
-    // SPD address rather than the kernel's dynamic bus number, where the
-    // topology can be named; every other chip keeps its device id.
-    let device_id = crate::hwmon::memory_id::device_id_for_memory_chip(&chip_name, hwmon_dir)
-        .unwrap_or_else(|| device_id_for_hwmon_dir(hwmon_dir));
+    let device_id = crate::hwmon::device_id::device_id(&chip_name, hwmon_dir);
 
     // Find all temp*_input files
     let mut sensors = Vec::new();
@@ -824,14 +790,14 @@ mod tests {
         let path = Path::new(
             "/sys/devices/pci0000:00/0000:00:01.1/0000:01:00.0/0000:02:00.0/0000:03:00.0",
         );
-        let id = device_id_from_path(path);
+        let id = crate::hwmon::util::device_id_from_path(path);
         assert_eq!(id, "0000:03:00.0");
     }
 
     #[test]
     fn device_id_extracts_platform_id() {
         let path = Path::new("/sys/devices/platform/it87.2624");
-        let id = device_id_from_path(path);
+        let id = crate::hwmon::util::device_id_from_path(path);
         assert_eq!(id, "it87.2624");
     }
 

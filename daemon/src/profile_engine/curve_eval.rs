@@ -150,30 +150,28 @@ pub(crate) fn combine_mix(function: &str, values: &[f64]) -> f64 {
     result.clamp(0.0, 100.0)
 }
 
-/// The reading a curve's `sensor_id` names (DEC-492).
+/// The reading a curve's `sensor_id` names (DEC-492, DEC-519).
 ///
-/// The exact id first. On a miss, a memory-module id saved in the other form
-/// (bus-numbered ↔ bus-independent) is followed to its single live counterpart
-/// by [`crate::hwmon::memory_id::resolve`], so a profile written before the
-/// re-key — or by an older daemon — keeps driving its fans. `quarantined` are
-/// the ids the cache evicted as unreadable (`unavailable_sensors`, DEC-193): a
-/// quarantined twin at the same address makes the id ambiguous rather than
-/// handing the curve to the other module. Ambiguity refuses (the control is
-/// skipped as `sensor_unavailable`, exactly as a missing sensor is). The miss
-/// path parses nothing unless the saved id is itself a memory-module id, and a
-/// memory-module id is never `kind: cpu_temp`, so nothing here can reach the
-/// thermal ladder.
+/// The exact id first. On a miss, an id of a memory module, an SMBus chip or a
+/// USB cooler saved in the other form is followed to its single live counterpart
+/// by [`crate::hwmon::device_id::resolve`], so a profile written before the
+/// re-key — or by an older daemon — keeps driving its fans. `blocking` are the
+/// ids that can only stop that ([`ProfileEngineState::blocking_ids`]): a twin that
+/// is unreadable or gone makes the id ambiguous rather than handing the curve to
+/// the device that is left. Ambiguity refuses (the control is
+/// skipped as `sensor_unavailable`, exactly as a missing sensor is). The
+/// thermal ladder reads sensors by `kind`, never by a saved id, so nothing here
+/// can reach it.
 pub(crate) fn curve_sensor<'a>(
     sensors: &'a HashMap<String, CachedSensorReading>,
     sensor_id: &str,
-    quarantined: &[String],
+    blocking: &[String],
 ) -> Option<&'a CachedSensorReading> {
     sensors.get(sensor_id).or_else(|| {
-        crate::hwmon::memory_id::parse(sensor_id)?;
-        let live = crate::hwmon::memory_id::resolve(
+        let live = crate::hwmon::device_id::resolve(
             sensor_id,
             sensors.keys().map(String::as_str),
-            quarantined.iter().map(String::as_str),
+            blocking.iter().map(String::as_str),
         )?;
         sensors.get(live)
     })
@@ -195,16 +193,16 @@ pub(crate) fn resolve_curve_output(
     curve: &crate::profile::CurveConfig,
     profile: &DaemonProfile,
     sensors: &HashMap<String, CachedSensorReading>,
-    quarantined: &[String],
+    blocking: &[String],
     visited: &mut HashSet<String>,
     degraded: &mut bool,
 ) -> Option<f64> {
     match curve.curve_type.as_str() {
-        "mix" => resolve_mix(curve, profile, sensors, quarantined, visited, degraded),
+        "mix" => resolve_mix(curve, profile, sensors, blocking, visited, degraded),
         "sync" => None, // Mix does not nest Sync (editor-prevented)
         "flat" => Some(crate::profile::flat_output(curve).clamp(0.0, 100.0)),
         _ => {
-            let sensor = curve_sensor(sensors, &curve.sensor_id, quarantined)?;
+            let sensor = curve_sensor(sensors, &curve.sensor_id, blocking)?;
             Some(evaluate_curve(curve, sensor.value_c).clamp(0.0, 100.0))
         }
     }
@@ -227,7 +225,7 @@ pub(crate) fn resolve_mix(
     curve: &crate::profile::CurveConfig,
     profile: &DaemonProfile,
     sensors: &HashMap<String, CachedSensorReading>,
-    quarantined: &[String],
+    blocking: &[String],
     visited: &mut HashSet<String>,
     degraded: &mut bool,
 ) -> Option<f64> {
@@ -264,7 +262,7 @@ pub(crate) fn resolve_mix(
             .iter()
             .find(|c| &c.id == child_id)
             .and_then(|child| {
-                resolve_curve_output(child, profile, sensors, quarantined, visited, degraded)
+                resolve_curve_output(child, profile, sensors, blocking, visited, degraded)
             });
         values.push(resolved);
         if resolved.is_none() {
@@ -367,7 +365,7 @@ pub(crate) fn curve_output_for_control(
                 curve,
                 profile,
                 sensors,
-                &state.quarantined_sensor_ids,
+                &state.blocking_ids,
                 &mut HashSet::new(),
                 &mut degraded,
             )?;
@@ -400,11 +398,11 @@ pub(crate) fn curve_output_for_control(
         "sync" => resolve_sync_output(control, curve, tick_outputs),
         "flat" => Some(crate::profile::flat_output(curve).clamp(0.0, 100.0)),
         "trigger" => {
-            let sensor = curve_sensor(sensors, &curve.sensor_id, &state.quarantined_sensor_ids)?;
+            let sensor = curve_sensor(sensors, &curve.sensor_id, &state.blocking_ids)?;
             Some(evaluate_trigger(control, curve, sensor.value_c, state))
         }
         _ => {
-            let sensor = curve_sensor(sensors, &curve.sensor_id, &state.quarantined_sensor_ids)?;
+            let sensor = curve_sensor(sensors, &curve.sensor_id, &state.blocking_ids)?;
             Some(evaluate_curve_with_deadband(
                 control,
                 curve,
@@ -453,7 +451,7 @@ pub(crate) fn missing_sensors(
     curve_id: &str,
     profile: &DaemonProfile,
     sensors: &HashMap<String, CachedSensorReading>,
-    quarantined: &[String],
+    blocking: &[String],
 ) -> Vec<String> {
     let mut visited = HashSet::new();
     let mut to_visit = vec![curve_id];
@@ -471,7 +469,7 @@ pub(crate) fn missing_sensors(
             "sync" | "flat" => {}
             _ => {
                 if !curve.sensor_id.is_empty()
-                    && curve_sensor(sensors, &curve.sensor_id, quarantined).is_none()
+                    && curve_sensor(sensors, &curve.sensor_id, blocking).is_none()
                 {
                     missing.insert(curve.sensor_id.clone());
                 }

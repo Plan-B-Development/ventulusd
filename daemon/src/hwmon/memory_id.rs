@@ -20,7 +20,8 @@
 //! `tests/fixtures/memory_sensor_ids.json`.
 //!
 //! Scope is the memory-module chips only ([`MEMORY_MODULE_CHIPS`]): they carry
-//! no fan or PWM ids, so no header id, role or floor input is re-keyed.
+//! no fan or PWM ids. Other SMBus chips, and USB coolers, are named and followed
+//! by [`device_id`](crate::hwmon::device_id) (DEC-519).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,13 +43,13 @@ pub struct MemorySensorId<'a> {
     pub label: &'a str,
 }
 
-fn is_addr4(s: &str) -> bool {
+pub(crate) fn is_addr4(s: &str) -> bool {
     s.len() == 4
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn is_digits(s: &str) -> bool {
+pub(crate) fn is_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -125,16 +126,24 @@ pub fn resolve<'a, 'b>(
     live: impl IntoIterator<Item = &'a str>,
     unavailable: impl IntoIterator<Item = &'b str>,
 ) -> Option<&'a str> {
-    let mut live_twin: Option<&'a str> = None;
-    let mut twins = 0usize;
     let wanted = parse(saved);
-    let is_twin = |id: &str| {
-        let (Some(w), Some(p)) = (wanted.as_ref(), parse(id)) else {
-            return None;
-        };
+    only_other_form(saved, live, unavailable, |id| {
+        let (w, p) = (wanted.as_ref()?, parse(id)?);
         (p.chip == w.chip && p.address == w.address && p.label == w.label)
             .then_some(p.legacy != w.legacy)
-    };
+    })
+}
+
+/// The rule of [`resolve`] over any pair of id forms: `twin` says whether an id
+/// could be the saved one, and if so whether it is of the other form.
+pub(crate) fn only_other_form<'a, 'b>(
+    saved: &str,
+    live: impl IntoIterator<Item = &'a str>,
+    unavailable: impl IntoIterator<Item = &'b str>,
+    twin: impl Fn(&str) -> Option<bool>,
+) -> Option<&'a str> {
+    let mut live_twin: Option<&'a str> = None;
+    let mut twins = 0usize;
     // Each distinct id counts once, whichever list it is in (the GUI's
     // `dict.fromkeys` over both); a live listing wins over an unavailable one.
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
@@ -145,13 +154,13 @@ pub fn resolve<'a, 'b>(
         if !seen.insert(id) {
             continue;
         }
-        if let Some(other_form) = is_twin(id) {
+        if let Some(other_form) = twin(id) {
             twins += 1;
             live_twin = other_form.then_some(id);
         }
     }
     for id in unavailable {
-        if id != saved && seen.insert(id) && is_twin(id).is_some() {
+        if id != saved && seen.insert(id) && twin(id).is_some() {
             twins += 1;
         }
     }
@@ -287,7 +296,7 @@ mod tests {
     // ── the shared oracle ───────────────────────────────────────────────
 
     /// The cross-stack oracle (DEC-492). The GUI's
-    /// `services/memory_id_migration.py` runs the byte-identical copy, and
+    /// `knowledge/memory_sensor_id.py` runs the byte-identical copy, and
     /// `parity.yml` in both repos fails if the two diverge — the two rules must
     /// agree, or the GUI re-keys a curve to an id the engine resolves elsewhere.
     #[test]

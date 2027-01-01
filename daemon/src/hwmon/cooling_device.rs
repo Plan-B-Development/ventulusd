@@ -311,6 +311,26 @@ pub fn validate_device(dev: &CoolingDeviceConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// A device whose ids are the ones its members and sensors have now (`HID-c`,
+/// DEC-519). What cannot be followed for certain keeps the id it was saved under.
+pub fn follow_devices(
+    dev: &CoolingDeviceConfig,
+    live: &crate::hwmon::device_id::LiveIds,
+) -> CoolingDeviceConfig {
+    let moves = crate::hwmon::device_id::moves(dev.all_members(), &live.headers);
+    let member = |id: &String| moves.get(id).unwrap_or(id).clone();
+    let sensor = |id: &String| live.sensor(id).unwrap_or(id).to_string();
+    CoolingDeviceConfig {
+        pump_member: dev.pump_member.as_ref().map(member),
+        radiator_members: dev.radiator_members.iter().map(member).collect(),
+        auxiliary_members: dev.auxiliary_members.iter().map(member).collect(),
+        preferred_sensor: dev.preferred_sensor.as_ref().map(sensor),
+        fallback_sensor: dev.fallback_sensor.as_ref().map(sensor),
+        coolant_sensor: dev.coolant_sensor.as_ref().map(sensor),
+        ..dev.clone()
+    }
+}
+
 /// Canonicalise every member and sensor id in a device (DEC-442).
 ///
 /// A daemon before DEC-442 running an it87 v2.0 driver published — and a
