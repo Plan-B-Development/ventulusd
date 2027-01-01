@@ -5,6 +5,10 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+## [5.12.0] — 2027-01-01
+
+Pairs with `ventulus` >= v2.23.0; ventulus 6.7.0 is the matching GUI release.
+
 ### Added
 
 - **A fan controller or cooler that disconnects and comes back is controlled again without a daemon
