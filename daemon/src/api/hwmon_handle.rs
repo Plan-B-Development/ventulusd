@@ -5,8 +5,8 @@
 //! (DEC-455). An async handler that took it parked a tokio worker; enough of
 //! them starved the engine, and the watchdog killed the daemon. So a handler
 //! never takes it on a worker:
-//! - **header facts** — the descriptors, frozen at discovery — come from a
-//!   snapshot taken when the handle is built, with no lock at all;
+//! - **header facts** — the descriptors — come from the controller's
+//!   [`HeaderRegistry`], whose own lock is never held across any I/O;
 //! - **live controller state** (a lease, a revert count) is reached through
 //!   [`HwmonHandle::with_controller`], on the blocking pool, waiting at most
 //!   [`HWMON_CONTROLLER_WAIT`] and refused as busy after that.
@@ -19,6 +19,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::constants::HWMON_CONTROLLER_WAIT;
+use crate::hwmon::header_watch::HeaderRegistry;
 use crate::hwmon::pwm_control::{forced_target_ids_of, HwmonPwmController};
 use crate::hwmon::pwm_discovery::PwmHeaderDescriptor;
 
@@ -26,10 +27,10 @@ use crate::hwmon::pwm_discovery::PwmHeaderDescriptor;
 #[derive(Clone)]
 pub struct HwmonHandle {
     controller: Arc<Mutex<HwmonPwmController>>,
-    /// In `HwmonPwmController::headers` order. Exact for the controller's
-    /// whole life: nothing changes its header set or a descriptor after
-    /// construction, and `/hwmon/rescan` never replaces a running controller.
-    headers: Arc<[PwmHeaderDescriptor]>,
+    /// In `HwmonPwmController::headers` order, and as current as the controller's
+    /// own: it updates this whenever a device comes back elsewhere. The set never
+    /// changes, and `/hwmon/rescan` never replaces a running controller.
+    headers: HeaderRegistry,
 }
 
 /// Why [`HwmonHandle::with_controller`] ran nothing within
@@ -47,7 +48,7 @@ pub enum ControllerBusy {
 impl HwmonHandle {
     /// Wrap a controller nothing else holds yet.
     pub fn new(controller: HwmonPwmController) -> Self {
-        let headers = controller.headers().into_iter().cloned().collect();
+        let headers = controller.registry();
         Self {
             controller: Arc::new(Mutex::new(controller)),
             headers,
@@ -62,18 +63,23 @@ impl HwmonHandle {
     }
 
     /// Every discovered header, as `HwmonPwmController::headers` lists them.
-    pub fn headers(&self) -> &[PwmHeaderDescriptor] {
+    pub fn headers(&self) -> Arc<[PwmHeaderDescriptor]> {
+        self.headers.headers()
+    }
+
+    /// The registry itself, for what follows the headers over time.
+    pub fn registry(&self) -> &HeaderRegistry {
         &self.headers
     }
 
     /// One header by id.
-    pub fn header(&self, id: &str) -> Option<&PwmHeaderDescriptor> {
-        self.headers.iter().find(|h| h.id == id)
+    pub fn header(&self, id: &str) -> Option<PwmHeaderDescriptor> {
+        self.headers().iter().find(|h| h.id == id).cloned()
     }
 
     /// `HwmonPwmController::forced_target_ids`, from the same definition.
     pub fn forced_target_ids(&self) -> Vec<String> {
-        forced_target_ids_of(self.headers.iter())
+        forced_target_ids_of(self.headers().iter())
     }
 
     /// Run `f` under the controller's lock on the blocking pool, waiting at

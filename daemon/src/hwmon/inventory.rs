@@ -111,6 +111,9 @@ fn labels_a_speed(label: &str) -> bool {
 fn discover_device_monitor_only_fans(
     hwmon_dir: &Path,
 ) -> Result<Vec<FanInputDescriptor>, HwmonError> {
+    // The real path (`HID-a`): a fan whose device went must read as gone, never
+    // as whatever took its `hwmonN`.
+    let hwmon_dir = &std::fs::canonicalize(hwmon_dir).unwrap_or_else(|_| hwmon_dir.to_path_buf());
     // Canonical: the it87 v2.0 board suffix is stripped here, so the ids
     // built below match the ones saved before that driver's rename (DEC-442).
     let chip_name = crate::hwmon::chip_name::read_chip_name(hwmon_dir)?.canonical;

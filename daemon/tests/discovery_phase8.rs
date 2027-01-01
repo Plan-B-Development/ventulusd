@@ -3051,7 +3051,7 @@ fn both_persisted_stores_are_pruned_to_live_headers_at_boot() {
     // Both prunes must be keyed on the ids discovery actually returned. A prune
     // against an empty or unrelated list drops nothing, silently.
     assert!(
-        main_body.contains("hwmon_headers_for_poll"),
+        main_body.contains("let live: Vec<String> = header_registry"),
         "the live-id list must come from hwmon discovery"
     );
 }

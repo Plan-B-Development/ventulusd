@@ -3,7 +3,7 @@
 //! Writes `pwmN` sysfs files after validating lease, bounds, and mode.
 //! All writes go through this module — no direct sysfs access elsewhere.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -79,7 +79,19 @@ pub(crate) fn is_slow_write_chip(chip_name: &str) -> bool {
 /// codebase uses for any duty nobody chose (`pwm::exit_duty`, `fancontrol`).
 const PRIME_PCT: u8 = 100;
 
+use crate::hwmon::device_identity::HwmonDevice;
+use crate::hwmon::header_watch::HeaderRegistry;
 use crate::pwm::{percent_to_raw, raw_to_percent};
+
+/// `Err` when `device` is known and is not there any more (`HID-a`).
+fn require_present(device: Option<&HwmonDevice>) -> Result<(), HwmonError> {
+    match device.filter(|d| !d.is_present()) {
+        Some(gone) => Err(HwmonError::Missing {
+            path: gone.dir().display().to_string(),
+        }),
+        None => Ok(()),
+    }
+}
 
 /// Result of a successful PWM write.
 #[derive(Debug, Clone)]
@@ -359,6 +371,12 @@ fn decide_watchdog_log_action(
 /// Controller for hwmon PWM writes with lease enforcement and write verification.
 pub struct HwmonPwmController {
     headers: HashMap<String, PwmHeaderDescriptor>,
+    /// The same headers for everyone without this controller's lock, kept in step
+    /// by [`Self::rebind`].
+    registry: HeaderRegistry,
+    /// The diagnostic's lease that was live when a device came back, and the
+    /// headers on it: its next write to one is refused, once ([`Self::rebind`]).
+    interrupted: Option<(String, HashSet<String>)>,
     lease_manager: LeaseManager,
     writer: Box<dyn SysfsWriter>,
     cache: Arc<StateCache>,
@@ -513,11 +531,14 @@ impl HwmonPwmController {
                 pump.id
             );
         }
+        let registry = HeaderRegistry::from(headers.clone());
         let header_map: HashMap<String, PwmHeaderDescriptor> =
             headers.into_iter().map(|h| (h.id.clone(), h)).collect();
 
         Self {
             headers: header_map,
+            registry,
+            interrupted: None,
             lease_manager,
             writer,
             cache,
@@ -578,7 +599,11 @@ impl HwmonPwmController {
         });
         let mut out = Vec::with_capacity(ids.len());
         for header_id in ids {
-            let Some(pwm_path) = self.headers.get(&header_id).map(|h| h.pwm_path.clone()) else {
+            let Some((pwm_path, device)) = self
+                .headers
+                .get(&header_id)
+                .map(|h| (h.pwm_path.clone(), h.device.clone()))
+            else {
                 continue;
             };
             let was_pct = self.exit_record.get(&header_id).copied().flatten();
@@ -587,10 +612,11 @@ impl HwmonPwmController {
                 None
             } else {
                 // DEC-425: the floor's own write is a write like any other.
-                self.prime_shared_report_siblings(&header_id);
-                let written = self
-                    .writer
-                    .write_file(&pwm_path, &percent_to_raw(target_pct).to_string());
+                let written = require_present(device.as_deref()).and_then(|()| {
+                    self.prime_shared_report_siblings(&header_id);
+                    self.writer
+                        .write_file(&pwm_path, &percent_to_raw(target_pct).to_string())
+                });
                 self.exit_record
                     .insert(header_id.clone(), written.is_ok().then_some(target_pct));
                 if written.is_ok() {
@@ -623,6 +649,75 @@ impl HwmonPwmController {
             });
         }
         out
+    }
+
+    /// The headers as they are now, for everything that reads header facts
+    /// without this controller's lock.
+    pub fn registry(&self) -> HeaderRegistry {
+        self.registry.clone()
+    }
+
+    /// Follow `returned` to the folder their device has now (`HID-a`, DEC-518).
+    /// `false`, and nothing changed, once the shutdown hand-back has begun.
+    ///
+    /// [SAFETY] The ledger goes first, so the crash record names the new paths
+    /// before anything can write them. What the daemon decided about a header
+    /// stays (its id, its role, its original, its last commanded duty, the
+    /// counts since boot), and what it believed about the hardware goes: the
+    /// driver starts afresh, so the next command takes the header and writes its
+    /// duty rather than coalescing, and a duty that only this daemon remembers
+    /// (a header with no mode switch) is unknown, which an exit raises to full
+    /// speed.
+    ///
+    /// A diagnostic testing one of them still reads the old paths, so it must not
+    /// go on to its next duty blind. Refusing one write ends the run the way any
+    /// failed write does, and the restore that follows lands. Where the write
+    /// refused is the restore itself, the run was over and the header is the
+    /// engine's, which drives it or gives it back. Full speed is never refused: it
+    /// is how a stall probe starts the fan it stopped.
+    pub fn rebind(&mut self, returned: Vec<PwmHeaderDescriptor>) -> bool {
+        if !returned.iter().all(|h| self.headers.contains_key(&h.id))
+            || !self.handback.rebind(&returned)
+        {
+            return false;
+        }
+        for h in &returned {
+            if let Some(ws) = self.write_state.get_mut(&h.id) {
+                ws.manual_mode_set = false;
+                ws.held_pct = None;
+                ws.drift = DriftState::default();
+            }
+            if let Some(duty) = self.exit_record.get_mut(&h.id) {
+                *duty = None;
+            }
+            let before = self.headers.insert(h.id.clone(), h.clone());
+            if let Some(dir) = before
+                .as_ref()
+                .and_then(|b| std::path::Path::new(&b.pwm_path).parent())
+            {
+                self.priming_suspended.remove(dir);
+            }
+        }
+        let diagnostic = self
+            .lease_manager
+            .active_lease()
+            .filter(|l| l.owner == HwmonWriter::Verify)
+            .map(|l| l.lease_id.clone());
+        if let Some(lease) = diagnostic {
+            let ids = returned.iter().map(|h| h.id.clone());
+            match &mut self.interrupted {
+                // One driver can run two chips, which come back one by one.
+                Some((live, interrupted)) if *live == lease => interrupted.extend(ids),
+                interrupted => *interrupted = Some((lease, ids.collect())),
+            }
+        }
+        self.cache
+            .clear_hwmon_duty_not_holding(returned.iter().map(|h| h.id.as_str()));
+        if let Some(leases) = &self.driver_leases {
+            leases.rebind(&returned);
+        }
+        self.registry.replace(&returned);
+        true
     }
 
     /// The hand-back ledger (DEC-382). Clone the `Arc` before wrapping the
@@ -664,12 +759,7 @@ impl HwmonPwmController {
         let Some(taken) = self.handback.taken_header(header_id) else {
             return Ok(None);
         };
-        let outcome = crate::hwmon::handback::hand_back(
-            &mut *self.writer,
-            &taken.enable_path,
-            &taken.pwm_path,
-            taken.action,
-        );
+        let outcome = taken.give_back(&mut *self.writer);
         if outcome.released() {
             self.handback.note_handed_back(header_id);
             // [SAFETY] Forget this header's write state. The watchdog in
@@ -860,9 +950,10 @@ impl HwmonPwmController {
 
     /// Get the list of discovered PWM headers, in [`header_order`].
     ///
-    /// Frozen at construction: nothing changes the set or a descriptor after
-    /// [`Self::new`], which is what lets the API serve them from
-    /// `HwmonHandle`'s snapshot without this controller's lock (FFA-h).
+    /// The set is fixed at construction. A descriptor changes only when its
+    /// device comes back elsewhere ([`Self::rebind`]), which also updates
+    /// [`Self::registry`], from where the API serves them without this
+    /// controller's lock (FFA-h).
     pub fn headers(&self) -> Vec<&PwmHeaderDescriptor> {
         let mut headers: Vec<_> = self.headers.values().collect();
         headers.sort_by_key(|&h| header_order(h));
@@ -963,7 +1054,7 @@ impl HwmonPwmController {
         }
 
         // Look up header — extract needed fields to avoid cloning the full descriptor.
-        let (pwm_path, enable_path, supports_enable, rpm_path, chip_name) = {
+        let (pwm_path, enable_path, supports_enable, rpm_path, chip_name, device) = {
             let h = self.headers.get(header_id).ok_or_else(|| {
                 HwmonControlError::Validation(format!("unknown header: {header_id}"))
             })?;
@@ -973,6 +1064,7 @@ impl HwmonPwmController {
                 h.supports_enable,
                 h.rpm_path.clone(),
                 h.chip_name.clone(),
+                h.device.clone(),
             )
         };
 
@@ -993,6 +1085,18 @@ impl HwmonPwmController {
         // running profile's steady writes coalesce and take nothing, so no
         // ledger change would ever rewrite it. One atomic load while healthy.
         self.handback.retry_record_if_failed();
+
+        // [SAFETY] `HID-a`: the paths above are this header's only while its
+        // device is there.
+        self.refuse_without_device(header_id, device.as_deref())?;
+        if let Some((lease, ids)) = &mut self.interrupted {
+            if lease == lease_id && pwm_percent < 100 && ids.remove(header_id) {
+                return Err(HwmonControlError::Hardware(HwmonError::WriteError {
+                    path: pwm_path,
+                    message: "the device went and came back during this test".into(),
+                }));
+            }
+        }
 
         // DEC-392 (`TS-ar`): once the stop's exit floor has run, a command may
         // raise a header with no mode switch but never take it below the duty
@@ -1212,6 +1316,7 @@ impl HwmonPwmController {
                 // BEFORE `note_take`, so a refused take adds nothing to the record
                 // ExecStopPost replays (DEC-420 review, SR-2).
                 self.refuse_after_hand_back(header_id, owned_by_hand_back)?;
+                self.refuse_without_device(header_id, device.as_deref())?;
                 self.handback.note_take(header_id, original);
                 // Something already held the header in manual mode, so its
                 // hand-back is that mode and duty, not the firmware: say so on
@@ -1236,7 +1341,10 @@ impl HwmonPwmController {
         }
         // And immediately before the duty write: the watchdog's and the drift
         // check's reads, and the enable write, can all wedge across the hand-back.
-        if let Err(refused) = self.refuse_after_hand_back(header_id, owned_by_hand_back) {
+        let refused = self
+            .refuse_after_hand_back(header_id, owned_by_hand_back)
+            .and_then(|()| self.refuse_without_device(header_id, device.as_deref()));
+        if let Err(refused) = refused {
             // A refused correction never landed, so — as for a failed write
             // below — it must not count toward DEC-406's give-up (SR-1).
             if correcting {
@@ -1364,6 +1472,29 @@ impl HwmonPwmController {
             header_id: header_id.to_string(),
             pwm_percent: effective_pct,
             raw_value: raw,
+        })
+    }
+
+    /// [SAFETY] `HID-a` (DEC-518). Refuse a write whose header's device is not
+    /// the one it was discovered on. What is at its paths now, if anything, is
+    /// another device. Checked again right before each write, because the reads
+    /// between can wedge while the device goes.
+    ///
+    /// Like any failed write this leaves the mode to be asserted again
+    /// (`TS-au`), and the duty of a header with no mode switch unknown (`TS-y`).
+    fn refuse_without_device(
+        &mut self,
+        header_id: &str,
+        device: Option<&HwmonDevice>,
+    ) -> Result<(), HwmonControlError> {
+        require_present(device).map_err(|gone| {
+            if let Some(ws) = self.write_state.get_mut(header_id) {
+                ws.manual_mode_set = false;
+            }
+            if let Some(duty) = self.exit_record.get_mut(header_id) {
+                *duty = None;
+            }
+            HwmonControlError::Hardware(gone)
         })
     }
 

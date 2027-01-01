@@ -5,8 +5,25 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+### Added
+
+- **A fan controller or cooler that disconnects and comes back is controlled again without a daemon
+  restart.** This covers a motherboard chip whose driver was reloaded and a USB device plugged back into
+  the same port. Its fans keep their roles and settings, and stopping the daemon still returns them to
+  what they were doing before it first took them. A different chip, or another USB port, is never assumed
+  to be the same device. After a re-plug, a USB cooler's liquid temperature can appear as a new sensor, so
+  choose it again in the curves that used it.
+
 ### Fixed
 
+- **The daemon can no longer drive the wrong fan after a driver reload or a re-plug.** Linux reuses the
+  numbers it gives fan chips, so when two chips were renumbered, one chip's speeds could go to the other,
+  the thermal emergency's included. Every fan is now tied to its physical device, and a write fails
+  visibly while that device is away.
+- **A temperature can no longer come from another device after such a change.** Two renumbered devices
+  could swap readings until the next rescan, which fed the thermal emergencies and your curves.
+- **Temperature sensors that disappear with their device come back with it.** After more than about five
+  seconds away they stayed missing until a rescan or a restart, and a cooler's coolant emergency with them.
 - **A drive, graphics card or liquid cooler that stops answering no longer hides the CPU temperature
   from the thermal emergency.** The daemon read every sensor in turn and published none until the last
   one answered, and an NVMe drive can hold a read for up to a minute. In that time a CPU passing its

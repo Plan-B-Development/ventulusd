@@ -56,10 +56,12 @@
 # lease, and the driver restores what this script could not. The file is only
 # written if it already exists and is writable, so nothing is ever created.
 #
-# DEC-199: the writes go through the /sys/class/hwmon and /sys/class/drm
-# *symlinks*, but the service sandbox grants write access via
-# ReadWritePaths=/sys/devices (the real backing path). A ReadWritePaths entry on
-# the /sys/class/* symlink directories does NOT work — writes fail with EROFS.
+# DEC-199: an hwmon line names the real path under /sys/devices (DEC-518; a
+# record written before that names a /sys/class/hwmon *symlink*), and a GPU line
+# goes through a /sys/class one. Either way the service sandbox grants write
+# access via ReadWritePaths=/sys/devices (the real backing path). A
+# ReadWritePaths entry on the /sys/class/* symlink directories does NOT work —
+# writes fail with EROFS.
 
 # systemd sets RUNTIME_DIRECTORY for RuntimeDirectory=ventulus; a list is
 # ':'-separated, and this unit has one entry. VENTULUS_SYSFS_ROOT exists only
@@ -186,7 +188,12 @@ for record in "${records[@]}"; do
             full) ;;
             *) continue ;;
         esac
-        [ -e "$enable" ] || continue
+        if [ ! -e "$enable" ]; then
+            # DEC-518: its driver is not loaded, or its device is unplugged.
+            echo "ventulus-restore-auto: $enable is not there, so that fan" \
+                "cannot be given back" >&2
+            continue
+        fi
         folder=${pwm%/*}
         if hand_back "$enable" "$pwm" "$kind" "$value"; then
             [ "$record" = "${records[0]}" ] && lease_given_back["$folder"]=1

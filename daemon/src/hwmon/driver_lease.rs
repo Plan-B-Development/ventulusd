@@ -91,6 +91,8 @@ pub fn lease_action(holds_a_header: bool, armed_by_us: bool) -> LeaseAction {
 
 #[derive(Debug, Default)]
 struct ChipState {
+    /// Its `fan_control_watchdog` path, which moves with the device (`HID-a`).
+    attr: String,
     /// This process wrote a lease that the driver accepted and has not
     /// disarmed it since.
     armed: bool,
@@ -103,8 +105,6 @@ struct ChipState {
 /// One hwmon device whose driver holds a lease.
 #[derive(Debug)]
 struct LeaseChip {
-    /// Its `fan_control_watchdog` path.
-    attr: String,
     /// The headers on it the ledger tracks (those with `pwmN_enable`).
     header_ids: Vec<String>,
     state: Mutex<ChipState>,
@@ -157,13 +157,34 @@ impl DriverLeases {
                     header_ids.len()
                 );
                 LeaseChip {
-                    attr,
                     header_ids,
-                    state: Mutex::new(ChipState::default()),
+                    state: Mutex::new(ChipState {
+                        attr,
+                        ..ChipState::default()
+                    }),
                 }
             })
             .collect();
         (!chips.is_empty()).then(|| Arc::new(Self { chips, ledger }))
+    }
+
+    /// Follow `headers` to the folder their device has now (`HID-a`). A driver
+    /// loaded again starts with no lease, so this process has armed none: the
+    /// next tick arms it where a header is still held.
+    pub fn rebind(&self, headers: &[PwmHeaderDescriptor]) {
+        for chip in &self.chips {
+            let Some(dir) = headers
+                .iter()
+                .find(|h| chip.header_ids.contains(&h.id))
+                .and_then(|h| Path::new(&h.pwm_path).parent())
+            else {
+                continue;
+            };
+            *chip.state.lock() = ChipState {
+                attr: dir.join(LEASE_ATTR).to_string_lossy().into_owned(),
+                ..ChipState::default()
+            };
+        }
     }
 
     /// One tick: renew each lease whose device has a header held, disarm each
@@ -187,7 +208,7 @@ impl DriverLeases {
                     if self.ledger.shutdown_hand_back_begun() {
                         return;
                     }
-                    let result = writer.write_file(&chip.attr, &LEASE_SECONDS.to_string());
+                    let result = writer.write_file(&chip.attr(), &LEASE_SECONDS.to_string());
                     chip.note_renewal(result.is_ok(), now(), result.err());
                 }
                 LeaseAction::Disarm => {
@@ -201,7 +222,7 @@ impl DriverLeases {
                     if chip.holds_any(&self.ledger.taken_ids()) {
                         continue;
                     }
-                    let result = writer.write_file(&chip.attr, "0");
+                    let result = writer.write_file(&chip.attr(), "0");
                     chip.note_disarm(result.err(), "no header on it is held any more");
                 }
             }
@@ -221,20 +242,20 @@ impl DriverLeases {
             if self.ledger.shutdown_hand_back_begun() {
                 return;
             }
-            let result = writer.write_file(&chip.attr, &STOP_LEASE_SECONDS.to_string());
+            let result = writer.write_file(&chip.attr(), &STOP_LEASE_SECONDS.to_string());
             let mut st = chip.state.lock();
             match result {
                 Ok(()) => {
                     st.armed = true;
                     log::info!(
                         "{}: the driver's fan-control lease is {STOP_LEASE_SECONDS} s for the stop",
-                        chip.attr
+                        st.attr
                     );
                 }
                 Err(e) => log::warn!(
                     "{}: could not lengthen the driver's fan-control lease for the stop: {e} — \
                      it may run out during the stop and the driver give headers back",
-                    chip.attr
+                    st.attr
                 ),
             }
         }
@@ -264,12 +285,12 @@ impl DriverLeases {
                 log::warn!(
                     "{}: leaving the driver's fan-control lease armed — not every header on \
                      this chip was given back, so the driver restores them within {LEASE_SECONDS} s",
-                    chip.attr
+                    chip.attr()
                 );
                 left += 1;
                 continue;
             }
-            let result = writer.write_file(&chip.attr, "0");
+            let result = writer.write_file(&chip.attr(), "0");
             if result.is_err() {
                 left += 1;
             }
@@ -280,6 +301,11 @@ impl DriverLeases {
 }
 
 impl LeaseChip {
+    /// Cloned out, so no lock is held across the write that uses it.
+    fn attr(&self) -> String {
+        self.state.lock().attr.clone()
+    }
+
     fn holds_any(&self, taken: &[String]) -> bool {
         self.header_ids.iter().any(|id| taken.contains(id))
     }
@@ -292,7 +318,7 @@ impl LeaseChip {
                 log::warn!(
                     "{}: could not renew the driver's fan-control lease: {} — if the daemon \
                      stops answering now, only ExecStopPost gives this chip's headers back",
-                    self.attr,
+                    st.attr,
                     err.map_or_else(String::new, |e| e.to_string())
                 );
             }
@@ -302,7 +328,7 @@ impl LeaseChip {
             st.failing = false;
             log::info!(
                 "{}: the driver's fan-control lease is renewed again",
-                self.attr
+                st.attr
             );
         }
         let lease = Duration::from_secs(u64::from(LEASE_SECONDS));
@@ -314,7 +340,7 @@ impl LeaseChip {
                      fan-control lease, so it may have lapsed and the driver given this chip's \
                      headers back; the daemon takes them again on its next write (counted as \
                      a firmware reclaim)",
-                    self.attr,
+                    st.attr,
                     gap.as_secs()
                 );
             }
@@ -332,7 +358,7 @@ impl LeaseChip {
                 st.failing = false;
                 log::info!(
                     "{}: disarmed the driver's fan-control lease — {why}",
-                    self.attr
+                    st.attr
                 );
             }
             Some(e) => {
@@ -341,7 +367,7 @@ impl LeaseChip {
                     log::warn!(
                         "{}: could not disarm the driver's fan-control lease: {e} — it runs out \
                          within {LEASE_SECONDS} s and the driver restores what it saved",
-                        self.attr
+                        st.attr
                     );
                 }
             }
@@ -425,6 +451,28 @@ mod tests {
         assert_eq!(lease_action(false, false), LeaseAction::Nothing);
     }
 
+    /// `HID-a`: the lease moves with its chip, and a driver loaded again holds
+    /// none until the next renewal. The other chip's stays as it is.
+    #[test]
+    fn a_lease_follows_its_chip() {
+        let headers = [header(DIR, 1), header(OTHER, 1)];
+        let (leases, ledger) = rig(&headers);
+        for h in &headers {
+            ledger.note_take(&h.id, None);
+        }
+        leases.renew_tick(&mut Writes::default(), &Instant::now);
+        let mut moved = headers[0].clone();
+        moved.pwm_path = "/sys/class/hwmon/hwmon8/pwm1".into();
+        leases.rebind(&[moved]);
+        let armed: Vec<bool> = leases.chips.iter().map(|c| c.state.lock().armed).collect();
+        assert_eq!(armed, [false, true]);
+
+        let mut driver = Writes::default();
+        leases.renew_tick(&mut driver, &Instant::now);
+        let written: Vec<&str> = driver.log.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(written, [attr("/sys/class/hwmon/hwmon8"), attr(OTHER)]);
+    }
+
     /// Only a device with a writable header that has a mode switch, and whose
     /// probe says it holds a lease.
     #[test]
@@ -453,7 +501,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(found.chips.len(), 1);
-        assert_eq!(found.chips[0].attr, attr(DIR));
+        assert_eq!(found.chips[0].attr(), attr(DIR));
         assert_eq!(found.chips[0].header_ids.len(), 2);
     }
 
@@ -486,7 +534,7 @@ mod tests {
             ledger,
         )
         .unwrap();
-        let attrs: Vec<&str> = found.chips.iter().map(|c| c.attr.as_str()).collect();
+        let attrs: Vec<String> = found.chips.iter().map(|c| c.attr()).collect();
         assert_eq!(attrs, [attr(&ok)]);
     }
 

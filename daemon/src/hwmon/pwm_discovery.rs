@@ -30,8 +30,13 @@ pub struct PwmHeaderDescriptor {
     pub pwm_index: u8,
     /// Whether `pwmN_enable` exists (needed for mode control).
     pub supports_enable: bool,
-    /// Path to the `pwmN` file for writing.
+    /// Path to the `pwmN` file for writing. This and every path below it are
+    /// under the real folder of `device`, never the `/sys/class/hwmon` link,
+    /// which can come to lead to another chip (`HID-a`).
     pub pwm_path: String,
+    /// The device the header belongs to, checked before every write. `None` only
+    /// for a descriptor that did not come from a discovery.
+    pub device: Option<std::sync::Arc<crate::hwmon::device_identity::HwmonDevice>>,
     /// Path to the `pwmN_enable` file (if it exists).
     pub enable_path: Option<String>,
     /// Whether `fanN_input` exists and is this header's tachometer — never on a
@@ -93,6 +98,11 @@ pub struct PwmHeaderDescriptor {
 }
 
 impl PwmHeaderDescriptor {
+    /// Whether the device this header was found on is still there (`HID-a`).
+    pub fn device_present(&self) -> bool {
+        self.device.as_ref().is_none_or(|d| d.is_present())
+    }
+
     /// The chip name as sysfs published it (DEC-442): the suffixed spelling on
     /// an it87 v2.0 Gigabyte chip, otherwise `chip_name`.
     pub fn sysfs_chip_name(&self) -> &str {
@@ -154,6 +164,8 @@ fn discover_device_pwm(
     hwmon_dir: &Path,
     board: &crate::hwmon::board_catalogue::BoardContext,
 ) -> Result<Vec<PwmHeaderDescriptor>, HwmonError> {
+    let device = std::sync::Arc::new(resolve_device(hwmon_dir)?);
+    let hwmon_dir = device.dir();
     let names = crate::hwmon::chip_name::read_chip_name(hwmon_dir)?;
     let chip_name = names.canonical;
     let sysfs_chip_name = (names.sysfs != chip_name).then_some(names.sysfs);
@@ -279,6 +291,7 @@ fn discover_device_pwm(
             pwm_index,
             supports_enable,
             pwm_path: pwm_path.display().to_string(),
+            device: Some(device.clone()),
             enable_path: if supports_enable {
                 Some(enable_path.display().to_string())
             } else {
@@ -355,7 +368,7 @@ fn resolve_device_id(hwmon_dir: &Path) -> String {
     }
 }
 
-use super::util::{device_id_from_path, log_skipped_chip, read_sysfs_string};
+use super::util::{device_id_from_path, log_skipped_chip, read_sysfs_string, resolve_device};
 
 #[cfg(test)]
 mod tests {

@@ -427,7 +427,10 @@ pub fn discover_sensors_reporting_skips(
 
     hwmon_dirs.sort();
 
-    for hwmon_dir in hwmon_dirs {
+    for link in hwmon_dirs {
+        // The descriptors hold the real path, and `unreadable_dirs` is matched
+        // against them (`HID-a`).
+        let hwmon_dir = std::fs::canonicalize(&link).unwrap_or(link);
         match discover_device_sensors(&hwmon_dir, board_vendor) {
             Ok(sensors) => descriptors.extend(sensors),
             Err(e) => {
@@ -488,6 +491,8 @@ fn discover_device_sensors(
     hwmon_dir: &Path,
     board_vendor: &str,
 ) -> Result<Vec<SensorDescriptor>, HwmonError> {
+    let device = std::sync::Arc::new(crate::hwmon::util::resolve_device(hwmon_dir)?);
+    let hwmon_dir = device.dir();
     // Canonical: the it87 v2.0 board suffix is stripped here, so the ids
     // built below match the ones saved before that driver's rename (DEC-442).
     let chip_name = crate::hwmon::chip_name::read_chip_name(hwmon_dir)?.canonical;
@@ -591,6 +596,7 @@ fn discover_device_sensors(
             label: label.clone(),
             source,
             input_path: input_path.display().to_string(),
+            device: Some(device.clone()),
             chip_name: chip_name.clone(),
             temp_type,
             thresholds,

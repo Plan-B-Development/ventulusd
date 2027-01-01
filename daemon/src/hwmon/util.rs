@@ -52,6 +52,17 @@ pub fn read_sysfs_string(path: &Path) -> Result<String, HwmonError> {
     })
 }
 
+/// The device behind `hwmon_dir` (`HID-a`), or the error every walk skips a
+/// chip for.
+pub(super) fn resolve_device(
+    hwmon_dir: &Path,
+) -> Result<crate::hwmon::device_identity::HwmonDevice, HwmonError> {
+    crate::hwmon::device_identity::HwmonDevice::at(hwmon_dir).map_err(|e| HwmonError::ReadError {
+        path: hwmon_dir.display().to_string(),
+        message: e.to_string(),
+    })
+}
+
 /// Log that `walk` skipped the chip at `hwmon_dir` because of `error`.
 ///
 /// `/sys/class/hwmon/hwmonN` is a link, and one that leads nowhere is not a

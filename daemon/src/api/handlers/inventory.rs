@@ -81,7 +81,11 @@ fn build_hwmon_inventory(state: &AppState) -> (StatusCode, Json<serde_json::Valu
     let pwm_controls: Vec<PwmHeaderEntry> = match &state.hwmon_controller {
         Some(controller) => {
             let profile_pumps = state.profile_pump_header_ids();
-            super::hwmon_ctl::published_header_entries(state, controller.headers(), &profile_pumps)
+            super::hwmon_ctl::published_header_entries(
+                state,
+                controller.headers().iter(),
+                &profile_pumps,
+            )
         }
         None => Vec::new(),
     };
@@ -318,9 +322,10 @@ fn compute_hardware_assessment(state: &AppState) -> crate::hwmon::readiness::Har
 
     // DEC-513: is a BMC present, and if so, does a chip the daemon could write
     // read 0 RPM on every fan?
+    let headers = state.hwmon_controller.as_ref().map(|c| c.headers());
     let (bmc, silent_fan_chips) = crate::hwmon::bmc::assess(
         std::path::Path::new(crate::hwmon::kernel_security::SYS_ROOT),
-        state.hwmon_controller.as_ref().map_or(&[], |c| c.headers()),
+        headers.as_deref().unwrap_or_default(),
     );
 
     // Persisted selections (Phase 5): present iff the stored id is in the live

@@ -218,7 +218,7 @@ pub fn node_id(path: &str) -> Option<NodeId> {
 }
 
 /// A device node's identity — see [`node_id`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId {
     pub dev: u64,
     pub ino: u64,

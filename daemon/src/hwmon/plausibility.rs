@@ -111,6 +111,7 @@ pub fn implausibly_low_cpu_readings(
                  unreadable rather than trusting it for fan control",
                 r.value_c, CPU_ABSOLUTE_MIN_C, CPU_BELOW_MB_MARGIN_C, mb_c
             ),
+            device_gone: false,
         })
         .collect()
 }
@@ -134,6 +135,7 @@ pub fn unproven_low_cpu_readings(readings: &[SensorReading]) -> Vec<SensorReadFa
                  answered yet to check it against",
                 r.value_c, CPU_ABSOLUTE_MIN_C
             ),
+            device_gone: false,
         })
         .collect()
 }

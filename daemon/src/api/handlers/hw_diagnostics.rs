@@ -411,11 +411,9 @@ fn build_hardware_diagnostics(state: &AppState) -> (StatusCode, Json<serde_json:
     // with no SIV.
     let board_context = &state.board_context;
     let board_layout = if board_context.siv.is_some() {
+        let running = state.hwmon_controller.as_ref().map(|c| c.headers());
         let headers: Vec<&crate::hwmon::pwm_discovery::PwmHeaderDescriptor> =
-            match state.hwmon_controller {
-                Some(ref controller) => controller.headers().iter().collect(),
-                None => Vec::new(),
-            };
+            running.iter().flat_map(|h| h.iter()).collect();
         let fans = crate::hwmon::inventory::discover_monitor_only_fans(std::path::Path::new(
             crate::hwmon::HWMON_SYSFS_ROOT,
         ))

@@ -939,7 +939,7 @@ impl AppState {
         if crate::serial::openfan_channel_of(header_id).is_ok() {
             return (assigned, Default::default());
         }
-        // FFA-h: from the frozen header snapshot, so no lock is taken here.
+        // FFA-h: from the header snapshot, so no lock is taken here.
         let inferred = self
             .hwmon_controller
             .as_ref()

@@ -3,6 +3,7 @@
 //! Each subsystem gets its own async loop that runs on a configurable interval,
 //! reads hardware, and pushes results into the shared `StateCache`.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -186,13 +187,13 @@ fn read_other_pass(
     }
 }
 
-/// True when both sets name the same sensors at the same paths, whatever their
-/// threshold snapshots say.
+/// True when both sets name the same sensors at the same paths on the same
+/// devices, whatever their threshold snapshots say.
 fn same_sensors(a: &[SensorDescriptor], b: &[SensorDescriptor]) -> bool {
     a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(a, b)| a.id == b.id && a.kind == b.kind && a.input_path == b.input_path)
+        && a.iter().zip(b).all(|(a, b)| {
+            a.id == b.id && a.kind == b.kind && a.input_path == b.input_path && a.device == b.device
+        })
 }
 
 /// One kind of blocking read, never more than one at a time.
@@ -272,6 +273,9 @@ impl<T: Send + 'static> Pass<T> {
     }
 }
 
+/// How many discoveries a lost device that is back gets to show its sensors.
+const LOST_DEVICE_DISCOVERIES: u8 = 5;
+
 /// One group's sensors and what the loop knows about reading them.
 struct SensorSet {
     descriptors: Arc<Vec<SensorDescriptor>>,
@@ -307,6 +311,14 @@ struct SensorFeed {
     /// over the graphics cards read, so eviction does not take them for vanished.
     nvml_ids: Vec<String>,
     discovered_once: bool,
+    /// A sensor's device is not there any more (`HID-a`).
+    device_gone: bool,
+    /// [SAFETY] The devices whose sensors were dropped because they were not
+    /// found, by [`HwmonDevice::key`](crate::hwmon::device_identity::HwmonDevice::key),
+    /// with how many searches have seen each back. With its descriptors gone
+    /// nothing fails any more, so nothing else would ask for a discovery, and a
+    /// coolant emergency would have lost its input for good.
+    lost: HashMap<String, u8>,
     /// When the discovery now overdue was started. Unlike the other passes it is
     /// not due every tick, so only one that is stuck says anything about hwmon.
     discovery_stuck_since: Option<Instant>,
@@ -329,6 +341,8 @@ impl SensorFeed {
             protected_ids: Vec::new(),
             nvml_ids: Vec::new(),
             discovered_once: false,
+            device_gone: false,
+            lost: HashMap::new(),
             discovery_stuck_since: None,
         }
     }
@@ -361,6 +375,46 @@ impl SensorFeed {
         let set = self.set(group);
         set.reread = false;
         set.descriptors.clone()
+    }
+
+    /// Remember which devices `found` no longer has, and forget those it has again.
+    fn note_lost(&mut self, found: &[SensorDescriptor]) {
+        fn key(d: &SensorDescriptor) -> Option<&str> {
+            d.device.as_ref()?.key()
+        }
+        let present: HashSet<&str> = found.iter().filter_map(key).collect();
+        let gone: Vec<(String, String)> = self
+            .descriptors()
+            .filter(|d| !self.protected_ids.contains(&d.id))
+            .filter_map(|d| Some((key(d)?.to_string(), d.id.clone())))
+            .filter(|(key, _)| !present.contains(key.as_str()))
+            .collect();
+        for (key, id) in gone {
+            log::warn!("Sensor {id} is gone with its device; it is looked for until it is back");
+            self.lost.insert(key, 0);
+        }
+        self.lost.retain(|key, _| {
+            let back = present.contains(key.as_str());
+            if back {
+                log::info!("The sensors of a device that had gone are back ({key})");
+            }
+            !back
+        });
+    }
+
+    /// Whether a search that saw these lost devices warrants a discovery. Each
+    /// gets a few: its folder is there a moment before its files, and a device
+    /// that came back with no sensor is not looked for every second for ever.
+    fn note_returned(&mut self, seen: &[String]) -> bool {
+        for key in seen {
+            if let Some(searches) = self.lost.get_mut(key) {
+                *searches += 1;
+                if *searches >= LOST_DEVICE_DISCOVERIES {
+                    self.lost.remove(key);
+                }
+            }
+        }
+        !seen.is_empty()
     }
 
     /// Adopt a discovery's descriptors, and evict what has vanished.
@@ -397,6 +451,7 @@ impl SensorFeed {
             );
         }
         self.protected_ids = protected;
+        self.note_lost(&found.descriptors);
 
         let mut fresh = SensorGroup::ALL.map(|_| Vec::new());
         for d in found.descriptors {
@@ -453,6 +508,7 @@ impl SensorFeed {
         let protected = &self.protected_ids;
         let set = &mut self.sets[group as usize];
         if same_sensors(&pass.descriptors, &set.descriptors) {
+            self.device_gone |= failures.iter().any(|f| f.device_gone);
             set.probed = false;
             // DEC-193: advance the failure tracker. It quarantines a
             // still-present-but-unreadable sensor after one re-discovery probe
@@ -597,10 +653,12 @@ impl SensorFeed {
 ///    when it finds a card (DEC-515);
 /// 2. a cached descriptor failing value-reads for
 ///    `SENSOR_READ_FAIL_REDISCOVER_STREAK` consecutive ticks (device
-///    unbound mid-session);
+///    unbound mid-session), or at once when its device has gone (DEC-518);
 /// 3. no `CpuTemp` descriptor in the cache — re-discover every tick so a
 ///    late-loading `k10temp`/`coretemp` is picked up immediately and the
-///    no-sensor 40% fallback can release (this also covers the empty set).
+///    no-sensor 40% fallback can release (this also covers the empty set);
+/// 4. a device whose sensors an earlier discovery dropped is there again
+///    (DEC-518), which a cheap search looks for each tick meanwhile.
 ///
 /// Rationale: per-tick full discovery re-read ~12 threshold attributes per
 /// sensor plus chip names/labels every second. Kernel drivers cache chip
@@ -612,7 +670,9 @@ impl SensorFeed {
 pub async fn hwmon_poll_loop(
     cache: Arc<StateCache>,
     history: Arc<crate::health::history::HistoryRing>,
-    headers: Vec<crate::hwmon::pwm_discovery::PwmHeaderDescriptor>,
+    // DEC-518: read afresh each tick, so a header whose device came back
+    // elsewhere is read there.
+    headers: crate::hwmon::header_watch::HeaderRegistry,
     // DEC-515: read afresh each tick, so a card found after startup is polled.
     gpus: Arc<GpuInventory>,
     hwmon_root: &Path,
@@ -645,7 +705,6 @@ pub async fn hwmon_poll_loop(
     // its `main.rs` line left the whole suite green.
     let board_vendor = crate::hwmon::chip_db::read_board_info_from(dmi_root).vendor;
     let hwmon_root = hwmon_root.to_path_buf();
-    let headers = Arc::new(headers);
     let fan_max_age = interval.saturating_mul(crate::constants::HWMON_FAN_STALE_INTERVALS);
     let mut tick = tokio::time::interval(interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -655,6 +714,8 @@ pub async fn hwmon_poll_loop(
     let mut cpu = Pass::new("the CPU temperature read");
     let mut coolant = Pass::new("the coolant temperature read");
     let mut other = Pass::new("the board, drive, GPU and fan read");
+    // Reads folder names only, and runs only while a sensor's device is away.
+    let mut lost = Pass::new("the search for a device that went");
 
     // Kept until a discovery STARTS, so a request made while one is out gets one
     // of its own: the one that is out may already have passed the chip.
@@ -693,6 +754,10 @@ pub async fn hwmon_poll_loop(
                 }
             },
             Some(pass) = other.finished() => feed.publish_other(pass, fan_max_age),
+            Some(seen) = lost.finished() => {
+                let seen: Vec<String> = seen;
+                discovery_wanted |= feed.note_returned(&seen);
+            }
             _ = tick.tick() => ticked = true,
         }
 
@@ -728,6 +793,18 @@ pub async fn hwmon_poll_loop(
             // re-discovery (the "did it actually unbind?" probe); once quarantined
             // it no longer asks, which is what ends the per-`threshold`
             // re-discovery spam.
+            if !feed.lost.is_empty() {
+                let keys: HashSet<String> = feed.lost.keys().cloned().collect();
+                let root = hwmon_root.clone();
+                lost.start(move || {
+                    crate::hwmon::header_watch::live_devices(&root)
+                        .iter()
+                        .filter_map(|(_, d)| d.key())
+                        .filter(|key| keys.contains(*key))
+                        .map(str::to_string)
+                        .collect()
+                });
+            }
             if sensor_rescan.swap(false, Ordering::SeqCst) {
                 log::info!("Sensor descriptor refresh requested (a rescan, or a newly found GPU)");
                 rescan_requested = true;
@@ -736,7 +813,13 @@ pub async fn hwmon_poll_loop(
             if !failing.is_empty() {
                 log::warn!("Re-discovering sensors after persistent read failures on {failing:?}");
             }
-            discovery_wanted |= rescan_requested || !failing.is_empty() || feed.cpu_temp_missing();
+            // [SAFETY] `HID-a`: looked for at once. A CPU whose sensor moved is
+            // unread until it is found, and the no-sensor floor starts after a few
+            // seconds of that.
+            discovery_wanted |= rescan_requested
+                || !failing.is_empty()
+                || feed.cpu_temp_missing()
+                || std::mem::take(&mut feed.device_gone);
             if discovery_wanted {
                 let root = hwmon_root.clone();
                 let vendor = board_vendor.clone();
@@ -764,7 +847,7 @@ pub async fn hwmon_poll_loop(
         }
         if (ticked || feed.set(SensorGroup::Other).reread) && other.pending.is_none() {
             let sensors = feed.take_for_pass(SensorGroup::Other);
-            let (headers, gpus) = (headers.clone(), gpus.snapshot());
+            let (headers, gpus) = (headers.headers(), gpus.snapshot());
             other.start(move || read_other_pass(sensors, &headers, &gpus));
         }
     }
@@ -916,6 +999,8 @@ fn read_hwmon_fan_states(
     let now = Instant::now();
     headers
         .iter()
+        // `HID-a`: never another device's fan under this header's id.
+        .filter(|h| h.device_present())
         .filter_map(|h| {
             // Read RPM if tach is available
             let rpm = h
@@ -2622,7 +2707,7 @@ mod tests {
             hwmon_poll_loop(
                 cache2,
                 history,
-                Vec::new(),
+                Default::default(),
                 gpus,
                 &root,
                 &dmi_root,
@@ -3213,6 +3298,7 @@ mod tests {
 
     fn descriptor(label: &str, kind: SensorKind) -> SensorDescriptor {
         SensorDescriptor {
+            device: None,
             id: format!("hwmon:test:{label}"),
             kind,
             label: label.to_string(),
@@ -3272,6 +3358,7 @@ mod tests {
             .readings
             .drain(..)
             .map(|r| crate::hwmon::SensorReadFailure {
+                device_gone: false,
                 id: r.id,
                 label: r.label,
                 reason: "down".into(),
@@ -3552,6 +3639,101 @@ mod tests {
         }
     }
 
+    /// [SAFETY] `HID-a`: when the CPU's sensor and a drive's swap numbers, the
+    /// CPU's temperature is never the drive's, and it is found again at once:
+    /// well before the no-sensor floor would start.
+    #[tokio::test(start_paused = true)]
+    async fn a_sensor_whose_number_goes_to_another_chip_is_not_believed() {
+        use crate::hwmon::device_identity::fake_sys::FakeSys;
+        let cpu = "pci0000:00/0000:00:18.3";
+        let drive = "pci0000:00/0000:04:00.0/nvme/nvme0";
+        let temp = |value, label| [("temp1_input", value), ("temp1_label", label)];
+        let sys = FakeSys::new();
+        sys.plug(cpu, 0, "k10temp", &temp("90000", "Tctl"));
+        sys.plug(drive, 1, "nvme", &temp("38000", "Composite"));
+        let h = spawn_poll_loop(sys.class());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(sensor_by_label(&h.cache, "Tctl").unwrap().value_c, 90.0);
+
+        sys.unplug(cpu, 0);
+        sys.unplug(drive, 1);
+        sys.plug(drive, 0, "nvme", &temp("38000", "Composite"));
+        sys.plug(cpu, 1, "k10temp", &temp("95000", "Tctl"));
+        for _ in 0..6 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let cpu = sensor_by_label(&h.cache, "Tctl").expect("never evicted");
+            assert!(cpu.value_c >= 90.0, "{} is the drive's", cpu.value_c);
+        }
+        assert_eq!(
+            sensor_by_label(&h.cache, "Tctl").unwrap().value_c,
+            95.0,
+            "within three ticks"
+        );
+        stop(h).await;
+    }
+
+    /// [SAFETY] DEC-518: a cooler that is away for a few seconds loses its coolant
+    /// reading at once, and gets it back by itself. Nothing else asks for a
+    /// discovery while the CPU's sensor is there, and the coolant emergency and
+    /// the curves on that sensor have no input until one runs.
+    #[tokio::test(start_paused = true)]
+    async fn a_sensor_is_found_again_however_long_its_device_was_away() {
+        use crate::hwmon::device_identity::fake_sys::{usb_cooler, FakeSys};
+        let temp = |value, label| [("temp1_input", value), ("temp1_label", label)];
+        let sys = FakeSys::new();
+        sys.plug(
+            "pci0000:00/0000:00:18.3",
+            0,
+            "k10temp",
+            &temp("55000", "Tctl"),
+        );
+        sys.plug(
+            &usb_cooler(1, "2", 1),
+            1,
+            "kraken2023",
+            &temp("33000", "Coolant temp"),
+        );
+        let h = spawn_poll_loop(sys.class());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(sensor_by_label(&h.cache, "Coolant temp").is_some());
+
+        sys.unplug(&usb_cooler(1, "2", 1), 1);
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert!(
+            sensor_by_label(&h.cache, "Coolant temp").is_none(),
+            "evicted"
+        );
+
+        sys.plug(
+            &usb_cooler(1, "2", 9),
+            4,
+            "kraken2023",
+            &temp("61000", "Coolant temp"),
+        );
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let back = sensor_by_label(&h.cache, "Coolant temp").expect("found without a rescan");
+        assert_eq!(back.value_c, 61.0);
+        stop(h).await;
+    }
+
+    /// `HID-a`: the speed and duty of a header come from its own device, or from
+    /// nowhere.
+    #[test]
+    fn a_header_whose_device_is_gone_is_not_read() {
+        use crate::hwmon::device_identity::fake_sys::FakeSys;
+        let fan = [("pwm1", "102"), ("pwm1_enable", "2"), ("fan1_input", "900")];
+        let sys = FakeSys::new();
+        let chip = "platform/it87.2624";
+        sys.plug(chip, 2, "it8696", &fan);
+        let headers =
+            crate::hwmon::pwm_discovery::discover_pwm_headers(&sys.class(), &Default::default())
+                .unwrap();
+        assert_eq!(read_hwmon_fan_states(&headers)[0].rpm, Some(900));
+        sys.unplug(chip, 2);
+        sys.plug(chip, 2, "another", &fan);
+        assert!(read_hwmon_fan_states(&headers).is_empty());
+    }
+
     async fn stop(h: PollHarness) {
         let _ = h.shutdown_tx.send(true);
         let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
@@ -3595,7 +3777,7 @@ mod tests {
             hwmon_poll_loop(
                 cache2,
                 history,
-                Vec::new(),
+                Default::default(),
                 Default::default(),
                 &root,
                 &no_dmi(),

@@ -180,6 +180,7 @@ mod tests {
 
     fn descriptor(id: &str) -> SensorDescriptor {
         SensorDescriptor {
+            device: None,
             id: id.to_string(),
             kind: SensorKind::MbTemp,
             label: format!("{id}-label"),
@@ -193,6 +194,7 @@ mod tests {
 
     fn failure(id: &str) -> SensorReadFailure {
         SensorReadFailure {
+            device_gone: false,
             id: id.to_string(),
             label: format!("{id}-label"),
             reason: format!("read error: /sys/.../{id}_input: Network is down (os error 100)"),

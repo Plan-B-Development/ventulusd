@@ -429,6 +429,7 @@ pub(crate) async fn start_control_path_discovery(
         has_mode_switch,
         mut channels,
         mut tach_paths,
+        target,
     ) = {
         let Some(target) = controller.header(&header_id) else {
             return error_response(
@@ -445,7 +446,7 @@ pub(crate) async fn start_control_path_discovery(
         );
         let mut channels: Vec<disc::TachChannel> = Vec::new();
         let mut paths: Vec<String> = Vec::new();
-        for h in controller.headers() {
+        for h in controller.headers().iter() {
             let Some(path) = h.rpm_path.as_ref() else {
                 continue;
             };
@@ -457,7 +458,7 @@ pub(crate) async fn start_control_path_discovery(
             });
             paths.push(path.clone());
         }
-        (pwm, en, rpm, writable, mode_switch, channels, paths)
+        (pwm, en, rpm, writable, mode_switch, channels, paths, target)
     };
 
     if !is_writable {
@@ -518,9 +519,9 @@ pub(crate) async fn start_control_path_discovery(
     let (perturbed, direction) = disc::perturbation_target(baseline, delta, floor);
 
     let (verify_lease, verify_guard) =
-        match super::hwmon_ctl::take_verify_lease(controller, verify_guard).await {
+        match super::hwmon_ctl::take_verify_lease(controller, verify_guard, target).await {
             Ok(taken) => taken,
-            Err(busy) => return super::controller_busy(busy),
+            Err(refusal) => return refusal,
         };
     let verify_lease_id = verify_lease.lease_id.clone();
     let lease_for_renew = verify_lease_id.clone();

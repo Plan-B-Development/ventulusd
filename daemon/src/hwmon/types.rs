@@ -158,8 +158,12 @@ pub struct SensorDescriptor {
     pub label: String,
     /// Source subsystem.
     pub source: SensorSource,
-    /// Path to the sysfs `temp*_input` file for reading.
+    /// Path to the sysfs `temp*_input` file for reading, under the real folder
+    /// of `device`.
     pub input_path: String,
+    /// The device the sensor belongs to (`HID-a`). `None` only for a descriptor
+    /// that did not come from a discovery, which is then not checked.
+    pub device: Option<std::sync::Arc<crate::hwmon::device_identity::HwmonDevice>>,
     /// Hwmon chip name (e.g. "k10temp", "nct6683", "it8696").
     pub chip_name: String,
     /// Sysfs `tempN_type` value if present (3=diode, 4=thermistor, 5=AMD TSI, 6=Intel PECI).

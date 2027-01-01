@@ -228,6 +228,41 @@ fn a_curve_start_is_restored_only_under_automatic_mode() {
     assert_eq!(read(&s3), "150", "an impossible duty is not written");
 }
 
+/// DEC-518: a record names real `/sys/devices` paths. A header whose device is
+/// gone is reported, and the ones after it, in either spelling, are given back.
+#[test]
+fn a_header_that_is_not_there_is_reported_and_the_rest_are_given_back() {
+    let t = Tree::new();
+    let (old_enable, old_pwm) = t.header(1);
+    let real = t.sys.join("devices/platform/it87.2624/hwmon/hwmon3");
+    std::fs::create_dir_all(&real).unwrap();
+    let (new_enable, new_pwm) = (real.join("pwm2_enable"), real.join("pwm2"));
+    std::fs::write(&new_enable, "1\n").unwrap();
+    std::fs::write(&new_pwm, "150\n").unwrap();
+    let gone = t.sys.join("devices/platform/it87.2656/hwmon/hwmon4");
+    let (gone_enable, gone_pwm) = (gone.join("pwm1_enable"), gone.join("pwm1"));
+    t.record(&[
+        line(&gone_enable, &gone_pwm, "mode", "2"),
+        line(&new_enable, &new_pwm, "mode", "2"),
+        line(&old_enable, &old_pwm, "mode", "5"),
+    ]);
+
+    let out = t.run_script();
+
+    assert!(out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains(&format!("{} is not there", gone_enable.display())),
+        "{said}"
+    );
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(!gone.exists(), "and nothing is made there");
+    assert_eq!(
+        (read(&new_enable), read(&old_enable)),
+        ("2".into(), "5".into())
+    );
+}
+
 /// [SAFETY] DEC-398 (`TS-ab`): a `write-only` line is confirmed by the write
 /// alone. The switch here refuses every read, as `dell_smm`'s `0200`
 /// `pwm1_enable` does. Confirmed by reading it back instead, the refused read

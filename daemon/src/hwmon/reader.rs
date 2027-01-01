@@ -59,6 +59,12 @@ const PLAUSIBLE_MAX_C: f64 = 250.0;
 /// rejection below for why that distinction is safety-critical.
 pub fn read_temp(descriptor: &SensorDescriptor) -> Result<SensorReading, HwmonError> {
     let read_at = Instant::now();
+    // [SAFETY] `HID-a`: never another device's temperature under this sensor's name.
+    if let Some(device) = descriptor.device.as_ref().filter(|d| !d.is_present()) {
+        return Err(HwmonError::Missing {
+            path: device.dir().display().to_string(),
+        });
+    }
     if let Some(enable_path) = disabled_sensor_enable_path(descriptor) {
         return Err(HwmonError::ReadError {
             path: enable_path,
@@ -174,6 +180,7 @@ mod tests {
 
     fn make_descriptor(input_path: &str) -> SensorDescriptor {
         SensorDescriptor {
+            device: None,
             id: "hwmon:test:nodev:temp1".into(),
             kind: SensorKind::CpuTemp,
             label: "Tctl".into(),
@@ -324,6 +331,7 @@ mod tests {
     /// A DDR5 SPD-hub descriptor reading `temp1_input` in `dir`.
     fn spd5118_descriptor(dir: &Path) -> SensorDescriptor {
         SensorDescriptor {
+            device: None,
             id: "hwmon:spd5118:21-0051:temp1".into(),
             kind: SensorKind::MbTemp,
             label: "temp1".into(),

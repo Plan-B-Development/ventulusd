@@ -50,10 +50,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
 
+use crate::hwmon::device_identity::HwmonDevice;
 use crate::hwmon::pwm_control::SysfsWriter;
 use crate::hwmon::pwm_discovery::PwmHeaderDescriptor;
 
@@ -365,12 +367,26 @@ pub struct TakenHeader {
     pub enable_path: String,
     pub pwm_path: String,
     pub action: HandBack,
+    /// The device the header is on, where that is known.
+    pub device: Option<Arc<HwmonDevice>>,
+}
+
+impl TakenHeader {
+    /// [`hand_back`] this header, unless its device is gone: then nothing is
+    /// written, because what is at those paths now is not it (`HID-a`).
+    pub fn give_back(&self, writer: &mut dyn SysfsWriter) -> HandBackOutcome {
+        if self.device.as_ref().is_some_and(|d| !d.is_present()) {
+            return HandBackOutcome::Failed;
+        }
+        hand_back(writer, &self.enable_path, &self.pwm_path, self.action)
+    }
 }
 
 #[derive(Debug)]
 struct Entry {
     enable_path: String,
     pwm_path: String,
+    device: Option<Arc<HwmonDevice>>,
     /// A slow chip's header (`pwm_control::is_slow_write_chip`, DEC-511): the
     /// shutdown hand-back, which has a deadline, gives it back last.
     slow_write: bool,
@@ -394,6 +410,8 @@ struct LedgerState {
     entries: HashMap<String, Entry>,
     record_path: Option<PathBuf>,
     record_error_logged: bool,
+    /// What the record last said.
+    record: String,
 }
 
 /// Which hwmon headers the daemon has taken, and what each one gets back.
@@ -436,6 +454,7 @@ impl HandBackLedger {
                     Entry {
                         enable_path,
                         pwm_path: h.pwm_path.clone(),
+                        device: h.device.clone(),
                         slow_write: crate::hwmon::pwm_control::is_slow_write_chip(&h.chip_name),
                         original: None,
                         taken: false,
@@ -492,6 +511,16 @@ impl HandBackLedger {
         }
     }
 
+    /// Write the record again if it should say something else now: a header is
+    /// left off while another device is at its path. Called by the header watch
+    /// while a device is away, and by the stop.
+    pub fn refresh_record(&self) {
+        let mut state = self.state.lock();
+        if state.record_path.is_some() && render_record(&state.entries) != state.record {
+            self.persist(&mut state);
+        }
+    }
+
     /// Rewrite the record from `state`, keeping [`Self::record_stale`] in step.
     fn persist(&self, state: &mut LedgerState) {
         write_record(state);
@@ -536,6 +565,38 @@ impl HandBackLedger {
         if changed {
             self.persist(&mut state);
         }
+    }
+
+    /// Follow `headers` to the folder their device has now (`HID-a`). `false`,
+    /// and nothing changed, once the shutdown hand-back has begun: it may already
+    /// have read the old paths, and it must be the last writer of a header.
+    ///
+    /// [SAFETY] Call **before** the new paths can be written, so the record
+    /// names them first ([`Self::note_take`]). What each header gets back stays
+    /// what was read before the daemon FIRST took it: `it87` and `nct6775` leave
+    /// a chip in manual mode when they are unloaded, so what a returned header
+    /// reports can be the daemon's own doing. A header held when its device went
+    /// is still held, and is given back like any other.
+    pub fn rebind(&self, headers: &[PwmHeaderDescriptor]) -> bool {
+        let mut state = self.state.lock();
+        // Under the lock the hand-back reads the paths under: either it sees the
+        // new ones, or this sees that it has begun.
+        if self.shutdown_hand_back_begun() {
+            return false;
+        }
+        for h in headers {
+            let Some(enable_path) = &h.enable_path else {
+                continue;
+            };
+            if let Some(entry) = state.entries.get_mut(&h.id) {
+                entry.enable_path = enable_path.clone();
+                entry.pwm_path = h.pwm_path.clone();
+                entry.device = h.device.clone();
+                entry.failure_logged = false;
+            }
+        }
+        self.persist(&mut state);
+        true
     }
 
     /// True when the daemon holds `id` in manual mode now.
@@ -621,6 +682,7 @@ fn taken(id: &str, e: &Entry) -> TakenHeader {
         id: id.to_string(),
         enable_path: e.enable_path.clone(),
         pwm_path: e.pwm_path.clone(),
+        device: e.device.clone(),
         // A take with no original is one whose read failed before the switch —
         // unrecorded, so it gets the fallback, never a guess.
         action: e.original.unwrap_or(HandBack::FullSpeed),
@@ -631,7 +693,8 @@ fn write_record(state: &mut LedgerState) {
     let Some(path) = state.record_path.clone() else {
         return;
     };
-    match write_replacing(&path, &render_record(&state.entries)) {
+    state.record = render_record(&state.entries);
+    match write_replacing(&path, &state.record) {
         Ok(()) => {
             if state.record_error_logged {
                 log::info!(
@@ -662,6 +725,11 @@ fn render_record(entries: &HashMap<String, Entry>) -> String {
     let mut out = String::from(RECORD_HEADER);
     out.push('\n');
     for e in held {
+        // [SAFETY] `HID-a`: the script has only the path to go by, so a path that
+        // leads to another device now is not on the record.
+        if e.device.as_ref().is_some_and(|d| d.is_replaced()) {
+            continue;
+        }
         // A separator inside a field could not be parsed back. sysfs paths never
         // contain one; a line that did would be skipped, never replayed wrong.
         if [&e.enable_path, &e.pwm_path]

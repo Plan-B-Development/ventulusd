@@ -74,7 +74,7 @@ pub async fn stall_probe_handler(
 
     // DEC-455: `has_mode_switch` is exactly when `set_pwm` records its take for
     // the engine to hand back (`supports_enable` with an enable path).
-    let (pwm_path, enable_path, rpm_path, is_writable, has_mode_switch) = {
+    let (pwm_path, enable_path, rpm_path, is_writable, has_mode_switch, target) = {
         match controller.header(&header_id) {
             Some(h) => (
                 h.pwm_path.clone(),
@@ -82,6 +82,7 @@ pub async fn stall_probe_handler(
                 h.rpm_path.clone(),
                 h.is_writable,
                 h.supports_enable && h.enable_path.is_some(),
+                h,
             ),
             None => {
                 return error_response(
@@ -136,9 +137,9 @@ pub async fn stall_probe_handler(
     };
 
     let (verify_lease, verify_guard) =
-        match super::hwmon_ctl::take_verify_lease(controller, verify_guard).await {
+        match super::hwmon_ctl::take_verify_lease(controller, verify_guard, target).await {
             Ok(taken) => taken,
-            Err(busy) => return super::controller_busy(busy),
+            Err(refusal) => return refusal,
         };
     let verify_lease_id = verify_lease.lease_id.clone();
     let lease_for_renew = verify_lease_id.clone();

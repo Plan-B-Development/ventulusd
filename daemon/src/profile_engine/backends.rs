@@ -2391,7 +2391,15 @@ pub(crate) struct HwmonBackend {
     /// has no catalogue floor until the first tick that finds the lock free —
     /// normally the next one, since the lock is held across one write at a time.
     /// A member saved under the catalogue name is floored by that label throughout.
-    facts: Option<Arc<HashMap<String, super::HeaderFacts>>>,
+    facts: Option<MeasuredFacts>,
+    /// Where the headers are read from, once a lock has been had.
+    registry: Option<crate::hwmon::header_watch::HeaderRegistry>,
+    /// `writable` less the headers whose device is gone (`HID-a`), as of this
+    /// tick's [`Self::header_facts`]. Not the force's reach: that tries every
+    /// writable header, and a missing one fails visibly.
+    reachable: Option<HashSet<String>>,
+    /// The headers the thermal force has said are missing, so it says it once.
+    missing_logged: Arc<Mutex<HashSet<String>>>,
     /// Where `note_outcomes` publishes a header whose writes keep failing
     /// (`write_failing` on `/fans`).
     cache: Arc<StateCache>,
@@ -2403,12 +2411,21 @@ pub(crate) struct HwmonBackend {
     lease_writes: BoundedWrite<()>,
 }
 
-/// The per-header facts the engine's pump floor needs, read from the
-/// controller's frozen descriptors (DEC-443).
-fn measure_header_facts(ctrl: &HwmonPwmController) -> Arc<HashMap<String, super::HeaderFacts>> {
+/// The facts, and the header list they were measured on. A device that comes
+/// back elsewhere gets a new list, and its `pwmN_mode` may have changed.
+struct MeasuredFacts {
+    from: Arc<[crate::hwmon::pwm_discovery::PwmHeaderDescriptor]>,
+    facts: Arc<HashMap<String, super::HeaderFacts>>,
+}
+
+/// The per-header facts the engine's pump floor needs, read from the header
+/// descriptors (DEC-443).
+fn measure_header_facts(
+    headers: &[crate::hwmon::pwm_discovery::PwmHeaderDescriptor],
+) -> Arc<HashMap<String, super::HeaderFacts>> {
     Arc::new(
-        ctrl.headers()
-            .into_iter()
+        headers
+            .iter()
             .map(|h| {
                 (
                     h.id.clone(),
@@ -2474,11 +2491,11 @@ impl HwmonBackend {
         // board) rather than dropping the hwmon leg of the thermal force on a
         // board that may well have writable headers. Dropping it would be the
         // v2.38.0 P1 — an emergency losing its reach — reached by timeout.
-        let (writable, facts): (Option<HashSet<String>>, _) =
+        let (writable, registry): (Option<HashSet<String>>, _) =
             match ctrl.try_lock_for(std::time::Duration::from_millis(250)) {
                 Some(guard) => (
                     Some(guard.forced_target_ids().into_iter().collect()),
-                    Some(measure_header_facts(&guard)),
+                    Some(guard.registry()),
                 ),
                 None => (None, None),
             };
@@ -2509,8 +2526,11 @@ impl HwmonBackend {
             member_failures: HashMap::new(),
             writes: BoundedWrite::default(),
             stall_logged: false,
+            reachable: writable.clone(),
             writable,
-            facts,
+            facts: None,
+            registry,
+            missing_logged: Arc::default(),
             cache,
             leases: None,
             lease_writes: BoundedWrite::default(),
@@ -2548,8 +2568,8 @@ impl HwmonBackend {
             .await;
     }
 
-    /// The per-header discovery facts (DEC-443), measuring them now if the
-    /// controller was contended at construction.
+    /// The per-header discovery facts (DEC-443), and with them which headers this
+    /// tick can reach. Measured again only when the header list has changed.
     ///
     /// [SAFETY] `try_lock`, never a wait: the controller is held across an
     /// uncancellable blocking sysfs write, and this runs on the engine's tick.
@@ -2557,21 +2577,34 @@ impl HwmonBackend {
     /// role keeps 30 %, a catalogue-only floor waits (see `facts`); the next
     /// tick tries again.
     pub(crate) fn header_facts(&mut self) -> Arc<HashMap<String, super::HeaderFacts>> {
-        if self.facts.is_none() {
-            if let Some(guard) = self.ctrl.try_lock() {
-                self.facts = Some(measure_header_facts(&guard));
-            }
+        if self.registry.is_none() {
+            self.registry = self.ctrl.try_lock().map(|guard| guard.registry());
         }
-        self.facts.clone().unwrap_or_default()
+        let Some(registry) = &self.registry else {
+            return Arc::default();
+        };
+        let view = registry.view();
+        self.reachable = self
+            .writable
+            .as_ref()
+            .map(|ids| ids.difference(&view.missing).cloned().collect());
+        let measured = match self.facts.take() {
+            Some(m) if Arc::ptr_eq(&m.from, &view.headers) => m,
+            _ => MeasuredFacts {
+                facts: measure_header_facts(&view.headers),
+                from: view.headers,
+            },
+        };
+        self.facts.insert(measured).facts.clone()
     }
 
     /// The headers this backend can deliver a write to, for the engine's
-    /// per-member deliverability (`OFN-al`) — the same measured set the forced
-    /// write's reach is judged against, so the two cannot disagree. `Unmeasured`
-    /// when the controller was locked at construction, where `new` already
-    /// assumes the backend can drive anything.
+    /// per-member deliverability (`OFN-al`): the measured set the forced write's
+    /// reach is judged against, less the headers whose device is gone.
+    /// `Unmeasured` when the controller was locked at construction, where `new`
+    /// already assumes the backend can drive anything.
     pub(crate) fn delivery_targets(&self) -> crate::profile_engine::skipped::HwmonTargets<'_> {
-        match &self.writable {
+        match &self.reachable {
             Some(ids) => crate::profile_engine::skipped::HwmonTargets::Writable(ids),
             None => crate::profile_engine::skipped::HwmonTargets::Unmeasured,
         }
@@ -3009,6 +3042,15 @@ impl SafetyWriteBackend for HwmonBackend {
         // (DEC-289); this path logs inline, so the vec is always empty. Each
         // write's outcome goes to the cache from inside the loop instead.
         let cache = self.cache.clone();
+        let missing_logged = self.missing_logged.clone();
+        // A header whose device is gone fails every second until it is back.
+        let first_time = move |hdr_id: &str, e: &HwmonControlError| {
+            !matches!(
+                e,
+                HwmonControlError::Hardware(crate::error::HwmonError::Missing { .. })
+            ) || missing_logged.lock().insert(hdr_id.to_string())
+        };
+        let missing_logged = self.missing_logged.clone();
         let join = self.writes.run(WRITE_JOIN_BUDGET, move || {
             let (hdr_ids, mut lease_id, held_duties) = {
                 let mut guard = ctrl.lock();
@@ -3088,15 +3130,19 @@ impl SafetyWriteBackend for HwmonBackend {
                         match guard.set_pwm(hdr_id, duty, &lease_id) {
                             Ok(_) => true,
                             Err(e) => {
-                                log::error!(
-                                    "THERMAL SAFETY: hwmon {hdr_id} write FAILED after lease re-take: {e}"
-                                );
+                                if first_time(hdr_id, &e) {
+                                    log::error!(
+                                        "THERMAL SAFETY: hwmon {hdr_id} write FAILED after lease re-take: {e}"
+                                    );
+                                }
                                 false
                             }
                         }
                     }
                     Err(e) => {
-                        log::error!("THERMAL SAFETY: hwmon {hdr_id} write FAILED: {e}");
+                        if first_time(hdr_id, &e) {
+                            log::error!("THERMAL SAFETY: hwmon {hdr_id} write FAILED: {e}");
+                        }
                         false
                     }
                 };
@@ -3106,7 +3152,9 @@ impl SafetyWriteBackend for HwmonBackend {
                 // `note_outcomes`' log throttle.
                 let now = std::time::Instant::now();
                 cache.note_fan_write_outcome(hdr_id, landed, now);
-                if !landed {
+                if landed {
+                    missing_logged.lock().remove(hdr_id);
+                } else {
                     cache.list_unreadable_hwmon_fan(hdr_id, now);
                 }
             }
@@ -4835,6 +4883,91 @@ mod tests {
         );
         let be = HwmonBackend::new(Arc::new(Mutex::new(ctrl)), cache).expect("writable header");
         (be, tmp)
+    }
+
+    /// [SAFETY] `HID-a` at the engine: while its device is away a header is one
+    /// the control cannot deliver to and the emergency fails on visibly, once in
+    /// the log; the emergency's next pass after it is back reaches it; and a pump
+    /// header keeps its floor throughout.
+    #[tokio::test]
+    async fn the_engine_follows_a_header_whose_device_comes_back() {
+        use crate::hwmon::device_identity::fake_sys::FakeSys;
+        use crate::profile_engine::skipped::HwmonTargets;
+        let chip = "platform/it87.2624";
+        let files = |mode| {
+            [
+                ("pwm1", "102"),
+                ("pwm1_enable", "2"),
+                ("pwm1_mode", mode),
+                ("fan1_input", "900"),
+                ("fan1_label", "PUMP"),
+            ]
+        };
+        let sys = FakeSys::new();
+        sys.plug(chip, 2, "it8696", &files("1"));
+        let headers =
+            crate::hwmon::pwm_discovery::discover_pwm_headers(&sys.class(), &Default::default())
+                .unwrap();
+        let id = headers[0].id.clone();
+        let cache = Arc::new(StateCache::new());
+        let ctrl = HwmonPwmController::new(
+            headers,
+            LeaseManager::new(),
+            Box::new(crate::hwmon::pwm_control::RealSysfsWriter),
+            cache.clone(),
+        );
+        let registry = ctrl.registry();
+        let ctrl = Arc::new(Mutex::new(ctrl));
+        let (_stop, stopped) = tokio::sync::watch::channel(false);
+        let mut be = HwmonBackend::new(ctrl.clone(), cache).expect("writable header");
+        let reaches = |be: &mut HwmonBackend| {
+            let facts = be.header_facts();
+            let HwmonTargets::Writable(ids) = be.delivery_targets() else {
+                panic!("measured");
+            };
+            (
+                ids.contains(&id),
+                facts[&id].inferred_role.0.is_pump(),
+                facts[&id].pwm_mode,
+            )
+        };
+        assert_eq!(reaches(&mut be), (true, true, Some(1)));
+
+        sys.unplug(chip, 2);
+        let (root, reg) = (sys.class(), registry.clone());
+        let ledger = ctrl.lock().handback().clone();
+        tokio::spawn(async move {
+            crate::hwmon::header_watch::header_watch_loop(ctrl, reg, ledger, &root, stopped).await
+        });
+        let settled = async |missing: bool| {
+            for _ in 0..500 {
+                if registry.view().missing.contains(&id) == missing {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("the header watch did not settle");
+        };
+        registry.request_check();
+        settled(true).await;
+        assert_eq!(reaches(&mut be), (false, true, Some(1)));
+        for _ in 0..3 {
+            be.force_all_with_floor(100, &[], ForceReach::All).await;
+        }
+        assert_eq!(published_fans(&be)[0].write_failing, Some(true));
+        assert!(be.missing_logged.lock().contains(&id));
+
+        let dir = sys.plug(chip, 4, "it8696", &files("0"));
+        registry.request_check();
+        settled(false).await;
+        be.force_all_with_floor(100, &[], ForceReach::All).await;
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        assert_eq!(
+            (read("pwm1_enable"), read("pwm1")),
+            ("1".into(), "255".into())
+        );
+        assert!(be.missing_logged.lock().is_empty());
+        assert_eq!(reaches(&mut be), (true, true, Some(0)), "and it is DC now");
     }
 
     fn published_fans(be: &HwmonBackend) -> Vec<crate::api::responses::FanEntry> {

@@ -258,7 +258,7 @@ pub async fn capabilities_handler(
     // (`forced_target_ids`, DEC-295/DEC-372) — one definition, four readers
     // since the engine's per-member deliverability joined them (`OFN-al`).
     //
-    // FFA-h: from the handle's frozen header snapshot, with no controller lock —
+    // FFA-h: from the handle's header snapshot, with no controller lock —
     // that lock is held for the whole of an uncancellable blocking sysfs write,
     // and `/capabilities` must answer while one is stuck.
     let (hwmon_header_count, hwmon_writable) = match state.hwmon_controller.as_ref() {

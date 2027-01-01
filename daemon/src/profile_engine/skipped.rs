@@ -93,7 +93,8 @@ pub enum HwmonTargets<'a> {
     /// makes in that case, in the direction that never hides a live control.
     Unmeasured,
     /// The ids of the headers the daemon can write — `forced_target_ids()`,
-    /// measured once when the backend was built.
+    /// measured once when the backend was built — less those whose device is
+    /// gone now (DEC-518).
     Writable(&'a HashSet<String>),
 }
 

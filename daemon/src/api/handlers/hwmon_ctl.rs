@@ -30,7 +30,7 @@ pub async fn hwmon_headers_handler(
 
     // FFA-h: the handle's header snapshot, so no controller lock is taken.
     let profile_pumps = state.profile_pump_header_ids();
-    let headers = published_header_entries(&state, controller.headers(), &profile_pumps);
+    let headers = published_header_entries(&state, controller.headers().iter(), &profile_pumps);
 
     json_ok(
         StatusCode::OK,
@@ -129,9 +129,11 @@ fn hwmon_control_error_response(err: HwmonControlError) -> (StatusCode, Json<ser
 /// this is how newly loaded sensor chips appear without a daemon restart.
 /// Does not replace the running PWM controller — header discovery results
 /// are returned for the GUI to refresh its view; a daemon restart is needed
-/// to pick up truly new PWM-control hardware. A graphics card is the exception:
-/// the GPU watch is asked to look at once, and the engine takes up what it finds
-/// (DEC-515).
+/// to pick up truly new PWM-control hardware. Two exceptions: the GPU watch is
+/// asked to look at once, and the engine takes up what it finds (DEC-515); and
+/// so is the header watch, which brings back a header whose device went and came
+/// back (DEC-518). Such a header is published under the id it already has here,
+/// even where its device would now be given another.
 pub async fn hwmon_rescan_handler(
     State(state): State<Arc<AppState>>,
 ) -> (StatusCode, Json<serde_json::Value>) {
@@ -146,6 +148,9 @@ pub async fn hwmon_rescan_handler(
     state.cache.request_monitor_fan_rescan();
     // DEC-515: a card found by this scan does not need a daemon restart.
     state.gpus.request_scan();
+    if let Some(controller) = &state.hwmon_controller {
+        controller.registry().request_check();
+    }
 
     // DEC-207: a rescan is a discovery-changing event — proactively refresh the
     // shared hardware assessment (and the mirrored Dashboard rollup) once the poll
@@ -167,7 +172,10 @@ pub async fn hwmon_rescan_handler(
     // protect exactly those; a rescan that found an SIV the controller was not
     // built with would publish a pump protection nothing enforces.
     match discover_pwm_headers(hwmon_root, &state.board_context) {
-        Ok(headers) => {
+        Ok(mut headers) => {
+            if let Some(controller) = &state.hwmon_controller {
+                crate::hwmon::header_watch::adopt_running_ids(&mut headers, &controller.headers());
+            }
             // DEC-146 P3-12 / DEC-384: the one mapping `/hwmon/headers` and
             // `/inventory/hwmon` use too. No controller lock is held here, but the
             // profile term is still collected up front, as the other two must.
@@ -233,13 +241,25 @@ pub(crate) struct VerifyLeaseGuard {
 /// the closure, having taken nothing. Held by the handler instead, the pause
 /// went at once and the late take evicted whatever lease was live then —
 /// the engine's, or a newer diagnostic's that had claimed the freed slot.
+///
+/// `header` is what the caller read its paths from. If its device has come back
+/// elsewhere since (DEC-518) nothing is taken: the run would read one place and
+/// write another. From the take on, the controller itself ends such a run.
+///
+/// An error is the response to give.
 pub(crate) async fn take_verify_lease(
     handle: &crate::api::hwmon_handle::HwmonHandle,
     pause: super::VerifyPauseGuard,
-) -> Result<(VerifyLeaseGuard, super::VerifyPauseGuard), crate::api::hwmon_handle::ControllerBusy> {
+    header: crate::hwmon::pwm_discovery::PwmHeaderDescriptor,
+) -> Result<(VerifyLeaseGuard, super::VerifyPauseGuard), (StatusCode, Json<serde_json::Value>)> {
     let controller = handle.controller().clone();
-    handle
+    let taken = handle
         .with_controller(move |c| {
+            if c.header(&header.id)
+                .is_none_or(|h| h.device != header.device)
+            {
+                return None;
+            }
             let lease = VerifyLeaseGuard {
                 lease_id: c
                     .lease_manager_mut()
@@ -247,9 +267,18 @@ pub(crate) async fn take_verify_lease(
                     .lease_id,
                 controller,
             };
-            (lease, pause)
+            Some((lease, pause))
         })
         .await
+        .map_err(super::controller_busy)?;
+    taken.ok_or_else(|| {
+        error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &ErrorEnvelope::hardware_unavailable(
+                "this fan's device was reconnected while the test was starting — try again",
+            ),
+        )
+    })
 }
 
 impl Drop for VerifyLeaseGuard {
@@ -472,12 +501,13 @@ pub async fn hwmon_verify_handler(
     };
 
     // Extract header paths (404 if unknown) before pausing the engine.
-    let (pwm_path, enable_path, rpm_path) = {
+    let (pwm_path, enable_path, rpm_path, target) = {
         match controller.header(&header_id) {
             Some(h) => (
                 h.pwm_path.clone(),
                 h.enable_path.clone(),
                 h.rpm_path.clone(),
+                h,
             ),
             None => {
                 return error_response(
@@ -500,10 +530,11 @@ pub async fn hwmon_verify_handler(
     // Force-take a daemon-owned "verify" lease for our own controlled writes,
     // released by `VerifyLeaseGuard` (defined above the handler) on EVERY exit
     // path — including a cancelled or panicked future.
-    let (verify_lease, verify_guard) = match take_verify_lease(controller, verify_guard).await {
-        Ok(taken) => taken,
-        Err(busy) => return super::controller_busy(busy),
-    };
+    let (verify_lease, verify_guard) =
+        match take_verify_lease(controller, verify_guard, target).await {
+            Ok(taken) => taken,
+            Err(refusal) => return refusal,
+        };
     let verify_lease_id = verify_lease.lease_id.clone();
 
     // DEC-290: the ENTIRE test-write -> settle -> restore sequence runs inside a
@@ -1070,13 +1101,14 @@ pub async fn hwmon_characterize_handler(
 
     // DEC-455: `has_mode_switch` is exactly when `set_pwm` records its take for
     // the engine to hand back (`supports_enable` with an enable path).
-    let (pwm_path, enable_path, rpm_path, has_mode_switch) = {
+    let (pwm_path, enable_path, rpm_path, has_mode_switch, target) = {
         match controller.header(&header_id) {
             Some(h) => (
                 h.pwm_path.clone(),
                 h.enable_path.clone(),
                 h.rpm_path.clone(),
                 h.supports_enable && h.enable_path.is_some(),
+                h,
             ),
             None => {
                 return error_response(
@@ -1157,10 +1189,11 @@ pub async fn hwmon_characterize_handler(
         })
         .unwrap_or_default();
 
-    let (verify_lease, verify_guard) = match take_verify_lease(controller, verify_guard).await {
-        Ok(taken) => taken,
-        Err(busy) => return super::controller_busy(busy),
-    };
+    let (verify_lease, verify_guard) =
+        match take_verify_lease(controller, verify_guard, target).await {
+            Ok(taken) => taken,
+            Err(refusal) => return refusal,
+        };
     let verify_lease_id = verify_lease.lease_id.clone();
     let lease_for_renew = verify_lease_id.clone();
 

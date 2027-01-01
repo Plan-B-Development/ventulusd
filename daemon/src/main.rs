@@ -1818,12 +1818,7 @@ fn restore_panic_targets(targets: &'static PanicRestoreTargets, timeout: Duratio
         };
         let mut failed = Vec::new();
         for header in taken {
-            let outcome = handback::hand_back(
-                &mut RealSysfsWriter,
-                &header.enable_path,
-                &header.pwm_path,
-                header.action,
-            );
+            let outcome = header.give_back(&mut RealSysfsWriter);
             if outcome != HandBackOutcome::Restored {
                 eprintln!("  WARNING: hwmon {} handed back as {outcome:?}", header.id);
             }
@@ -1981,14 +1976,13 @@ fn hand_back_hwmon(
     let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let failed = Arc::new(Mutex::new(Vec::<String>::new()));
     let (released_w, failed_w) = (released.clone(), failed.clone());
+    let record = ledger.clone();
     let completed = run_bounded("hwmon", write_timeout, move || {
+        // `ExecStopPost` replays the record by path after this, so a path that
+        // another device has taken comes off it first.
+        record.refresh_record();
         for header in taken {
-            let outcome = handback::hand_back(
-                &mut RealSysfsWriter,
-                &header.enable_path,
-                &header.pwm_path,
-                header.action,
-            );
+            let outcome = header.give_back(&mut RealSysfsWriter);
             match outcome {
                 HandBackOutcome::Restored => {
                     log::info!("hwmon {} handed back to its recorded mode", header.id)
@@ -2751,7 +2745,7 @@ async fn async_main(cli: CliOptions) {
 
     // ── Initialize hwmon PWM controller ─────────────────────────────
     let hwmon_root = Path::new(HWMON_SYSFS_ROOT);
-    let mut hwmon_headers_for_poll = Vec::new();
+    let mut header_registry = ventulusd::hwmon::header_watch::HeaderRegistry::default();
     // DEC-382: the hand-back ledger, cloned out before the controller goes behind
     // its mutex — the shutdown restore and the panic hook must reach it without
     // that lock, which a wedged sysfs write can hold for good.
@@ -2778,18 +2772,18 @@ async fn async_main(cli: CliOptions) {
                     h.board_label()
                 );
             }
-            // Keep a copy for the polling loop (needs paths for RPM/PWM reads)
-            hwmon_headers_for_poll = headers.clone();
             let mut ctrl = HwmonPwmController::new(
                 headers,
                 LeaseManager::new(),
                 Box::new(RealSysfsWriter),
                 cache.clone(),
             );
+            // The polling loop reads speeds and duties at the paths it finds here.
+            header_registry = ctrl.registry();
             keep_handback_record(ctrl.handback(), record_dir.as_deref());
             hwmon_handback = Some(ctrl.handback().clone());
             hwmon_leases = ventulusd::hwmon::driver_lease::DriverLeases::discover(
-                &hwmon_headers_for_poll,
+                &header_registry.headers(),
                 ctrl.handback().clone(),
             );
             ctrl.set_driver_leases(hwmon_leases.clone());
@@ -2820,7 +2814,8 @@ async fn async_main(cli: CliOptions) {
     let control_paths_at_boot = {
         let dir = ventulusd::daemon_state::state_dir_path();
         let loaded = ventulusd::control_paths::load_from(&dir);
-        let live: Vec<String> = hwmon_headers_for_poll
+        let live: Vec<String> = header_registry
+            .headers()
             .iter()
             .map(|h| h.id.clone())
             .collect();
@@ -2838,7 +2833,8 @@ async fn async_main(cli: CliOptions) {
     let pwm_verification_at_boot = {
         let dir = ventulusd::daemon_state::state_dir_path();
         let mut loaded = ventulusd::pwm_verification::load_from(&dir);
-        let live: Vec<String> = hwmon_headers_for_poll
+        let live: Vec<String> = header_registry
+            .headers()
             .iter()
             .map(|h| h.id.clone())
             .collect();
@@ -2860,7 +2856,8 @@ async fn async_main(cli: CliOptions) {
     let pwm_baselines_at_boot = {
         let dir = ventulusd::daemon_state::state_dir_path();
         let mut loaded = ventulusd::pwm_baselines::load_from(&dir);
-        let live: Vec<String> = hwmon_headers_for_poll
+        let live: Vec<String> = header_registry
+            .headers()
             .iter()
             .map(|h| h.id.clone())
             .collect();
@@ -3056,7 +3053,7 @@ async fn async_main(cli: CliOptions) {
         ventulusd::polling::hwmon_poll_loop(
             hwmon_cache,
             hwmon_history,
-            hwmon_headers_for_poll,
+            header_registry,
             gpus_for_poll,
             hwmon_root,
             // DEC-294: the real DMI root. The loop reads the board vendor from
@@ -3077,6 +3074,24 @@ async fn async_main(cli: CliOptions) {
         tokio::spawn(async move {
             ventulusd::polling::monitor_fan_poll_loop(cache, hwmon_root, hwmon_interval, shutdown)
                 .await;
+        });
+    }
+
+    // ── Bring back a fan header whose device went (DEC-518) ─────────
+    // Not supervised and not joined at shutdown: it writes no hardware, without
+    // it the controller still refuses a header whose device is gone, and once the
+    // shutdown hand-back has begun the ledger refuses a rebind.
+    if let (Some(controller), Some(ledger)) = (&app_state.hwmon_controller, &hwmon_handback) {
+        let (registry, ctrl) = (
+            controller.registry().clone(),
+            controller.controller().clone(),
+        );
+        let (ledger, shutdown) = (ledger.clone(), poll_shutdown_rx.clone());
+        tokio::spawn(async move {
+            ventulusd::hwmon::header_watch::header_watch_loop(
+                ctrl, registry, ledger, hwmon_root, shutdown,
+            )
+            .await;
         });
     }
 
@@ -6354,6 +6369,37 @@ mod tests {
 
     fn read_trimmed(p: &Path) -> String {
         std::fs::read_to_string(p).unwrap().trim().to_string()
+    }
+
+    /// [SAFETY] DEC-518: a stop neither writes to the device that took a header's
+    /// path nor leaves that path on the record `ExecStopPost` replays after it.
+    #[test]
+    fn the_stop_leaves_the_device_that_took_a_headers_path_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hw = tmp.path().join("hwmon4");
+        std::fs::create_dir(&hw).unwrap();
+        let mut header = handback_header(&hw, 1, Some("2"));
+        let device = ventulusd::hwmon::device_identity::HwmonDevice::at(&hw).unwrap();
+        header.device = Some(Arc::new(device));
+        let (_ctrl, ledger) = controller_with_taken(vec![header], &["h1"]);
+        let record = tmp.path().join("hwmon-handback");
+        ledger.set_record_path(record.clone());
+        let on_record = || std::fs::read_to_string(&record).unwrap().contains("pwm1");
+        assert!(on_record(), "precondition");
+
+        std::fs::rename(&hw, tmp.path().join("gone")).unwrap();
+        std::fs::create_dir(&hw).unwrap();
+        std::fs::write(hw.join("pwm1"), "7").unwrap();
+        std::fs::write(hw.join("pwm1_enable"), "1").unwrap();
+        let bound = Duration::from_secs(5);
+        let outcome = hand_back_hwmon(Some(&ledger), bound, bound);
+
+        assert!(
+            matches!(&outcome, HwmonRestore::HandedBack { released: 0, failed } if failed == &["h1"])
+        );
+        assert!(!on_record());
+        assert_eq!(read_trimmed(&hw.join("pwm1")), "7");
+        assert_eq!(read_trimmed(&hw.join("pwm1_enable")), "1");
     }
 
     // ── DEC-512: the nct6687d fan-control lease at the stop ──────────────────

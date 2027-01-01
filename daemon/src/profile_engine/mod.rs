@@ -177,8 +177,8 @@ pub struct ProfileEngineState {
 }
 
 /// What discovery measured about one hwmon header that the engine's pump floor
-/// needs (DEC-443). Static for the process lifetime: `pwmN_mode` is read once at
-/// discovery, and a running controller's headers are never replaced.
+/// needs (DEC-443). `pwmN_mode` is read at discovery, and again only when the
+/// header's device went and came back (DEC-518).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct HeaderFacts {
     /// `pwmN_mode` (`0` DC, `1` PWM), or `None` when the chip publishes none.

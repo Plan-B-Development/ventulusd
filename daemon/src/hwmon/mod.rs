@@ -15,6 +15,7 @@ pub mod chip_db;
 pub mod chip_name;
 pub mod classify;
 pub mod cooling_device;
+pub mod device_identity;
 pub mod device_policy;
 pub mod discovery;
 pub mod driver_lease;
@@ -24,6 +25,7 @@ pub mod gpu_fan;
 pub mod gpu_inventory;
 pub mod handback;
 pub mod header_caps;
+pub mod header_watch;
 pub mod intel_gpu_detect;
 pub mod inventory;
 pub mod kernel_security;
@@ -81,6 +83,10 @@ pub struct SensorReadFailure {
     /// Human-readable cause — the [`HwmonError`] display (e.g.
     /// "read error: /sys/.../temp1_input: Network is down (os error 100)").
     pub reason: String,
+    /// The device the sensor was found on is not there any more (`HID-a`): it
+    /// went, or came back elsewhere. Worth looking again at once, where a sensor
+    /// that merely does not read is given time.
+    pub device_gone: bool,
 }
 
 /// Read current values for an already-discovered descriptor set.
@@ -100,6 +106,7 @@ pub fn read_sensor_values(descriptors: &[SensorDescriptor]) -> SensorReadOutcome
                 id: d.id.clone(),
                 label: d.label.clone(),
                 reason: e.to_string(),
+                device_gone: matches!(e, crate::error::HwmonError::Missing { .. }),
             }),
         }
     }
