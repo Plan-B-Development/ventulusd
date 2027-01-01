@@ -541,6 +541,8 @@ fn ci_runs_the_lifecycle_for_every_format_and_distribution() {
         ("ubuntu:26.04", "deb"),
         ("fedora:44", "rpm"),
         ("fedora:45", "rpm"),
+        ("archlinux:latest", "pacman"),
+        ("cachyos/cachyos:latest", "pacman"),
         ("debian:13", "tarball"),
         ("ubuntu:26.04", "tarball"),
         ("fedora:44", "tarball"),

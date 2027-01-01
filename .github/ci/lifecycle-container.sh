@@ -1,9 +1,9 @@
 #!/bin/bash
-# lifecycle-container.sh <image> <deb|rpm|tarball> <dir>: run lifecycle.sh in
+# lifecycle-container.sh <image> <deb|rpm|pacman|tarball> <dir>: run lifecycle.sh in
 # <image> with systemd as PID 1, in a privileged podman container. ci.yml's
 # `lifecycle` job runs it as root on an ubuntu-24.04 runner (DEC-499 phase 0
-# proved this harness runs the shipped, hardened unit on all three
-# distributions). <dir> holds the packages and is mounted read-only.
+# proved this harness runs the shipped, hardened unit on Debian,
+# Ubuntu and Fedora). <dir> holds the packages and is mounted read-only.
 set -euo pipefail
 
 image=${1:?usage: lifecycle-container.sh <image> <format> <dir>}
@@ -21,6 +21,14 @@ case "$image" in
         ;;
     fedora:*)
         setup='dnf -y -q install systemd kmod curl procps-ng tar gzip gawk'
+        ;;
+    archlinux:* | cachyos/cachyos:*)
+        # A full upgrade: Arch supports no partial one, and the package is built
+        # against the current repositories. The images already hold systemd.
+        # Named in full: this runs privileged, and podman's short names can fall
+        # back to another registry.
+        image=docker.io/$image
+        setup='pacman -Syu --noconfirm --needed systemd systemd-sysvcompat kmod curl procps-ng gawk'
         ;;
     *)
         echo "no setup for $image" >&2

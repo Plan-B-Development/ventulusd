@@ -165,7 +165,7 @@ jobs:
           command: check ${{ matrix.checks }}
 
   # DEC-499 (XD-3): the Debian/Ubuntu, Fedora and tarball packages, built the way
-  # release.yml builds them, then installed, stopped, killed, upgraded and removed
+  # release.yml builds them, and the Arch package (`arch`), then installed, stopped, killed, upgraded and removed
   # under systemd on each distribution. `ci-green` gates every release on this
   # workflow, so a package that skips the hand-back can never be published.
   # Revision 2 of each package exists only to test the upgrade path.
@@ -243,12 +243,34 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The pacman package of this commit. release.yml's build-test makes the
+  # published one from the same PKGBUILD, but only at a tag.
+  arch:
+    name: Arch package
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed base-devel git scdoc rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build revisions 1 and 2
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          .github/ci/build-arch.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arch-packages
+          path: out/
+          if-no-files-found: error
+          retention-days: 3
+
   lifecycle:
     # [SAFETY] Each leg plants a hand-back record and requires ExecStopPost to
     # replay it on stop, restart, a SIGKILL of the main process, an upgrade and
     # a removal (.github/ci/lifecycle.sh).
     name: Lifecycle (${{ matrix.format }} on ${{ matrix.image }})
-    needs: [packages, rpm]
+    needs: [packages, rpm, arch]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -258,6 +280,8 @@ jobs:
           - { image: 'ubuntu:26.04', format: deb }
           - { image: 'fedora:44', format: rpm }
           - { image: 'fedora:45', format: rpm }
+          - { image: 'archlinux:latest', format: pacman }
+          - { image: 'cachyos/cachyos:latest', format: pacman }
           - { image: 'debian:13', format: tarball }
           - { image: 'ubuntu:26.04', format: tarball }
           - { image: 'fedora:44', format: tarball }

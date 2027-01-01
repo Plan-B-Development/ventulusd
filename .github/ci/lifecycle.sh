@@ -1,11 +1,12 @@
 #!/bin/bash
-# lifecycle.sh <deb|rpm|tarball> <dir>: the package lifecycle of ventulusd on a
+# lifecycle.sh <deb|rpm|pacman|tarball> <dir>: the package lifecycle of ventulusd on a
 # system booted with systemd, as root (DEC-499, XD-3). ci.yml's `lifecycle` job
 # runs it in a privileged container per distribution; it runs unchanged in a VM.
 #
 # <dir> holds two builds of the same version, revision 1 and 2:
 #   deb      ventulusd_*-1_amd64.deb and ventulusd_*-2_amd64.deb
 #   rpm      ventulusd-*-1.x86_64.rpm and ventulusd-*-2.x86_64.rpm
+#   pacman   ventulusd-*-1-x86_64.pkg.tar.zst and ventulusd-*-2-x86_64.pkg.tar.zst
 #   tarball  ventulusd-*-x86_64.tar.gz (installed twice: the upgrade path)
 #
 # [SAFETY] What it proves: no way of stopping, upgrading or removing the package
@@ -17,13 +18,14 @@
 # is active, so the daemon writes nothing to the machine's own /sys.
 #
 # It also checks each platform's service policy: Debian and Ubuntu enable and
-# start on install, Fedora's preset and the tarball leave the unit disabled, an
-# upgrade restarts a running daemon, removal stops and disables it, and an edited
-# configuration file survives both.
+# start on install; Fedora's preset, Arch and the tarball leave the unit disabled.
+# An upgrade restarts a running daemon, except on Arch, where pacman leaves it
+# running and tells the user to restart it. Removal stops and disables it, and an
+# edited configuration file survives both.
 set -uo pipefail
 
-format=${1:?usage: lifecycle.sh deb|rpm|tarball <dir>}
-dir=$(realpath "${2:?usage: lifecycle.sh deb|rpm|tarball <dir>}")
+format=${1:?usage: lifecycle.sh deb|rpm|pacman|tarball <dir>}
+dir=$(realpath "${2:?usage: lifecycle.sh deb|rpm|pacman|tarball <dir>}")
 fake=/srv/ventulus-fakesys
 header=$fake/devices/platform/ventulus-lifecycle.0/hwmon/hwmon9
 record=/run/ventulus/hwmon-handback
@@ -55,6 +57,7 @@ pkg_version() {
     case "$format" in
         deb) dpkg-query -W -f '${Version}' ventulusd 2> /dev/null ;;
         rpm) rpm -q --qf '%{VERSION}-%{RELEASE}' ventulusd 2> /dev/null ;;
+        pacman) pacman -Q ventulusd 2> /dev/null ;;
         tarball) test -e /usr/lib/ventulus/tarball-manifest && echo tarball ;;
     esac
 }
@@ -63,6 +66,7 @@ pkg_install() {
     case "$format" in
         deb) DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$1" ;;
         rpm) dnf -y -q install "$1" ;;
+        pacman) pacman -U --noconfirm "$1" ;;
         tarball) "$1/install.sh" ;;
     esac
 }
@@ -71,6 +75,7 @@ pkg_upgrade() {
     case "$format" in
         deb) DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$1" ;;
         rpm) dnf -y -q upgrade "$1" ;;
+        pacman) pacman -U --noconfirm "$1" ;;
         tarball) "$1/install.sh" ;;
     esac
 }
@@ -79,6 +84,7 @@ pkg_remove() {
     case "$format" in
         deb) DEBIAN_FRONTEND=noninteractive apt-get remove -y -q ventulusd ;;
         rpm) dnf -y -q remove ventulusd ;;
+        pacman) pacman -R --noconfirm ventulusd ;;
         tarball) /usr/lib/ventulus/uninstall ;;
     esac
 }
@@ -99,6 +105,15 @@ plant() {
     echo 77 > "$header/pwm1"
     install -d -m 755 /run/ventulus
     printf '# planted by lifecycle.sh\n%s\t%s\tmode\t2\n' "$header/pwm1_enable" "$header/pwm1" > "$record"
+}
+
+main_pid() { systemctl show -p MainPID --value ventulusd.service; }
+
+# The running daemon's program is the installed file, not one an upgrade replaced.
+runs_the_installed_binary() {
+    local exe
+    exe=$(readlink "/proc/$(main_pid)/exe")
+    [ "$exe" = /usr/bin/ventulusd ] || { echo "it runs $exe"; return 1; }
 }
 
 # replayed <label> <command...>: with the daemon running, plant a record, run
@@ -131,6 +146,10 @@ case "$format" in
         old=$(ls "$dir"/ventulusd-*-1.x86_64.rpm)
         new=$(ls "$dir"/ventulusd-*-2.x86_64.rpm)
         ;;
+    pacman)
+        old=$(ls "$dir"/ventulusd-*-1-x86_64.pkg.tar.zst)
+        new=$(ls "$dir"/ventulusd-*-2-x86_64.pkg.tar.zst)
+        ;;
     tarball)
         tar -xzf "$(ls "$dir"/ventulusd-*-x86_64.tar.gz)" -C /tmp
         old=$(ls -d /tmp/ventulusd-*-x86_64)
@@ -154,7 +173,7 @@ case "$format" in
         check "Debian/Ubuntu policy: enabled on install" unit_is is-enabled enabled
         check "Debian/Ubuntu policy: started on install" wait_active
         ;;
-    rpm | tarball)
+    rpm | pacman | tarball)
         check "$format policy: left disabled on install" unit_is is-enabled disabled
         check "$format policy: not started on install" unit_is is-active inactive
         check "enable --now starts it" systemctl enable --now ventulusd.service
@@ -175,19 +194,38 @@ check "Restart=on-failure brings it back after the SIGKILL" wait_active
 
 echo "# edited by lifecycle.sh" >> "$conf"
 before=$(pkg_version)
-replayed "upgrade to revision 2 while running" pkg_upgrade "$new"
-check "the upgrade restarted it onto the new version" wait_active
+if [ "$format" = pacman ]; then
+    # pacman restarts no service. The daemon keeps the fans through the upgrade,
+    # so nothing may be handed back until the user restarts it.
+    plant
+    pid=$(main_pid)
+    check "upgrade to revision 2 while running" pkg_upgrade "$new"
+    check "pacman policy: the upgrade left the same daemon running" \
+        test "$(systemctl is-active ventulusd.service) $(main_pid)" = "active $pid"
+    check "the upgrade did not hand the fans back under it" \
+        test "$(cat "$header/pwm1_enable")" = 1 -a -e "$record"
+    replayed "the restart the package asks for" systemctl restart ventulusd.service
+    check "it reaches active after the restart" wait_active
+else
+    replayed "upgrade to revision 2 while running" pkg_upgrade "$new"
+    check "the upgrade restarted it onto the new version" wait_active
+fi
+check "it runs the installed binary" runs_the_installed_binary
 [ "$format" = tarball ] || check "the package version moved ($before -> $(pkg_version))" \
     test "$(pkg_version)" != "$before"
 check "the edited $conf survived the upgrade" grep -q '^# edited by lifecycle.sh' "$conf"
 
 replayed "removal while running" pkg_remove
 check "removal stopped it" unit_is is-active inactive
+# pacman exits 0 when pre_remove fails, so its `systemctl disable` is checked here.
+[ "$format" != pacman ] || check "removal disabled it" \
+    test ! -L /etc/systemd/system/multi-user.target.wants/ventulusd.service
 check "removal left no unit file" test ! -e /usr/lib/systemd/system/ventulusd.service
 check "removal left no daemon binary" test ! -e /usr/bin/ventulusd
 case "$format" in
     deb | tarball) check "the edited $conf was kept" grep -q '^# edited by lifecycle.sh' "$conf" ;;
     rpm) check "the edited $conf was kept as .rpmsave" grep -q '^# edited by lifecycle.sh' "$conf.rpmsave" ;;
+    pacman) check "the edited $conf was kept as .pacsave" grep -q '^# edited by lifecycle.sh' "$conf.pacsave" ;;
 esac
 if [ "$format" = deb ]; then
     check "purge succeeds" env DEBIAN_FRONTEND=noninteractive apt-get purge -y -q ventulusd
