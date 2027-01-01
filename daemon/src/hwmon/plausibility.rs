@@ -43,7 +43,7 @@
 //! stops this rule degenerating the same way — the margin narrows *which*
 //! readings are considered, and the floor is what makes the verdict safe.
 //!
-//! **Fails open by construction.** With no `MbTemp` reading in the pass there is
+//! **Fails open by construction.** With no `MbTemp` reading to hand there is
 //! no comparison to make and nothing is rejected. Rejecting a CPU sensor on no
 //! evidence would be the same class of fault this module exists to prevent.
 
@@ -66,15 +66,12 @@ pub const CPU_BELOW_MB_MARGIN_C: f64 = 15.0;
 /// cannot trip the rule.
 pub const CPU_ABSOLUTE_MIN_C: f64 = 10.0;
 
-/// The hottest `MbTemp` value in this pass, if any.
-fn hottest_mb_c(readings: &[SensorReading]) -> Option<f64> {
-    readings
-        .iter()
-        .filter(|r| r.kind == SensorKind::MbTemp)
-        .map(|r| r.value_c)
-        .fold(None, |acc: Option<f64>, v| {
-            Some(acc.map_or(v, |a| a.max(v)))
-        })
+/// The hottest `MbTemp` among `(kind, value)` pairs, if there is one.
+pub fn hottest_board_c(temps: impl Iterator<Item = (SensorKind, f64)>) -> Option<f64> {
+    temps
+        .filter(|(kind, _)| *kind == SensorKind::MbTemp)
+        .map(|(_, value_c)| value_c)
+        .reduce(f64::max)
 }
 
 /// Whether one CPU reading is implausible given the hottest board reading.
@@ -85,16 +82,19 @@ pub fn is_implausibly_low_cpu(cpu_c: f64, hottest_mb_c: f64) -> bool {
     cpu_c < hottest_mb_c - CPU_BELOW_MB_MARGIN_C && cpu_c < CPU_ABSOLUTE_MIN_C
 }
 
-/// Ids of `CpuTemp` readings this pass that are implausible next to the board,
-/// each with a human-readable reason for `unavailable_sensors[].reason`.
+/// Ids of `CpuTemp` readings that are implausible next to a board whose hottest
+/// sensor reads `board_c` ([`hottest_board_c`]; the board is read in another pass), each with a human-readable reason for `unavailable_sensors[].reason`.
 ///
 /// The caller moves these out of `readings` and into the DEC-193 failure list,
 /// so they quarantine, log once, surface on `/status` + `/poll`, and recover on
 /// their own when the channel reads sanely again. No new wire shape and no new
 /// contract: an implausible reading becomes an unreadable sensor, which is what
 /// it is.
-pub fn implausibly_low_cpu_readings(readings: &[SensorReading]) -> Vec<SensorReadFailure> {
-    let Some(mb_c) = hottest_mb_c(readings) else {
+pub fn implausibly_low_cpu_readings(
+    readings: &[SensorReading],
+    board_c: Option<f64>,
+) -> Vec<SensorReadFailure> {
+    let Some(mb_c) = board_c else {
         // Fail open: no board reading, no evidence, no rejection.
         return Vec::new();
     };
@@ -115,11 +115,34 @@ pub fn implausibly_low_cpu_readings(readings: &[SensorReading]) -> Vec<SensorRea
         .collect()
 }
 
+/// Near-freezing `CpuTemp` readings taken while the machine HAS a board sensor
+/// that no pass has read yet, as failures.
+///
+/// [SAFETY] Not the "no board sensor" case above, which fails open: here the
+/// evidence exists and has not arrived, because the two are read separately and
+/// the board's read can hang. Believing a channel stuck at 0 °C until it does
+/// would hold off the no-sensor floor for as long as the hang lasts.
+pub fn unproven_low_cpu_readings(readings: &[SensorReading]) -> Vec<SensorReadFailure> {
+    readings
+        .iter()
+        .filter(|r| r.kind == SensorKind::CpuTemp && r.value_c < CPU_ABSOLUTE_MIN_C)
+        .map(|r| SensorReadFailure {
+            id: r.id.clone(),
+            label: r.label.clone(),
+            reason: format!(
+                "implausible reading: {:.1}°C is below {:.1}°C, and no motherboard sensor has \
+                 answered yet to check it against",
+                r.value_c, CPU_ABSOLUTE_MIN_C
+            ),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::hwmon::types::SensorSource;
-    use std::time::SystemTime;
+    use std::time::Instant;
 
     fn reading(id: &str, kind: SensorKind, value_c: f64) -> SensorReading {
         SensorReading {
@@ -127,12 +150,18 @@ mod tests {
             kind,
             label: id.to_string(),
             value_c,
-            timestamp: SystemTime::now(),
+            read_at: Instant::now(),
             source: SensorSource::Hwmon,
             chip_name: "test".to_string(),
             temp_type: None,
             thresholds: None,
         }
+    }
+
+    /// Judge the readings against the hottest board reading among them.
+    fn judge(readings: &[SensorReading]) -> Vec<SensorReadFailure> {
+        let board_c = hottest_board_c(readings.iter().map(|r| (r.kind, r.value_c)));
+        implausibly_low_cpu_readings(readings, board_c)
     }
 
     /// Both conditions are required, and each is checked ALONE against a case
@@ -187,7 +216,7 @@ mod tests {
     #[test]
     fn fails_open_with_no_motherboard_sensor() {
         let readings = vec![reading("cpu", SensorKind::CpuTemp, 0.0)];
-        assert!(implausibly_low_cpu_readings(&readings).is_empty());
+        assert!(judge(&readings).is_empty());
     }
 
     /// The reduction is over the HOTTEST board sensor, so one cool board sensor
@@ -199,7 +228,7 @@ mod tests {
             reading("mb_cool", SensorKind::MbTemp, 9.0),
             reading("mb_hot", SensorKind::MbTemp, 45.0),
         ];
-        let out = implausibly_low_cpu_readings(&readings);
+        let out = judge(&readings);
         assert_eq!(
             out.len(),
             1,
@@ -217,7 +246,7 @@ mod tests {
             reading("mb", SensorKind::MbTemp, 45.0),
             reading("disk", SensorKind::DiskTemp, 0.0),
         ];
-        assert!(implausibly_low_cpu_readings(&readings).is_empty());
+        assert!(judge(&readings).is_empty());
     }
 
     /// The failure carries the id and label the quarantine needs to surface it,
@@ -228,7 +257,7 @@ mod tests {
             reading("hwmon:k10temp:Tctl", SensorKind::CpuTemp, 0.0),
             reading("mb", SensorKind::MbTemp, 45.0),
         ];
-        let out = implausibly_low_cpu_readings(&readings);
+        let out = judge(&readings);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].id, "hwmon:k10temp:Tctl");
         assert_eq!(out[0].label, "hwmon:k10temp:Tctl");

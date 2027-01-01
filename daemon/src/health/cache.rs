@@ -744,14 +744,35 @@ impl StateCache {
         self.monitor_fan_rescan.swap(false, Ordering::SeqCst)
     }
 
-    /// Update all sensor readings as a batch, computing rate and min/max.
+    /// [`Self::publish_sensor_pass`] for a batch that is the whole of hwmon, as
+    /// every test's is.
     pub fn update_sensors(&self, readings: Vec<CachedSensorReading>) {
+        self.publish_sensor_pass(readings, Some(Instant::now()));
+    }
+
+    /// Update one poll pass's sensor readings, computing rate and min/max.
+    ///
+    /// `hwmon_as_of` becomes the hwmon subsystem's age on `/status`. The poll
+    /// loop reads hwmon in several passes and gives the completion time of the
+    /// one that has been out longest, or `None` until each has come back once:
+    /// stamping "now" for any of them would report hwmon as healthy while the
+    /// rest of it was stuck.
+    pub fn publish_sensor_pass(
+        &self,
+        readings: Vec<CachedSensorReading>,
+        hwmon_as_of: Option<Instant>,
+    ) {
         let now = Instant::now();
         let mut state = self.inner.write();
         for mut reading in readings {
             // Compute rate of change and update min/max from previous reading
             if let Some(prev) = state.sensors.get(&reading.id) {
-                let elapsed = now.duration_since(prev.updated_at).as_secs_f64();
+                // Between the two reads, not since the last one: the pass that
+                // carried this one may have been out for a while.
+                let elapsed = reading
+                    .updated_at
+                    .saturating_duration_since(prev.updated_at)
+                    .as_secs_f64();
                 if elapsed > 0.1 {
                     let raw_rate = (reading.value_c - prev.value_c) / elapsed;
                     // Exponential moving average for smoothing
@@ -774,7 +795,9 @@ impl StateCache {
             }
             state.sensors.insert(reading.id.clone(), reading);
         }
-        state.subsystem_timestamps.hwmon = Some(now);
+        if hwmon_as_of.is_some() {
+            state.subsystem_timestamps.hwmon = hwmon_as_of;
+        }
         state.snapshot_at = now;
     }
 
@@ -1950,12 +1973,100 @@ fn merge_hwmon_fan(state: &mut DaemonState, mut fan: HwmonFanState) {
     if fan.rpm.is_some_and(|rpm| rpm > 0) {
         state.hwmon_seen_spinning.insert(fan.id.clone());
     }
+    // [SAFETY] The newer RPM wins, whichever producer it came from, and its stamp
+    // with it. A poll pass stamps its tachometers as it starts on them and can be
+    // held up behind one that hangs, while the write path goes on reading this
+    // header's every tick: letting the late pass replace that would make a live
+    // tach look old, which restarts the pump-stall window, and get it evicted.
+    if let Some(newer) = state
+        .hwmon_fans
+        .get(&fan.id)
+        .filter(|existing| existing.updated_at > fan.updated_at)
+    {
+        fan.rpm = newer.rpm;
+        fan.last_commanded_pwm = newer.last_commanded_pwm;
+        fan.updated_at = newer.updated_at;
+    }
     state.hwmon_fans.insert(fan.id.clone(), fan);
 }
 
 #[cfg(test)]
 mod tests {
     // ── `write_failing`: the streak, the age, and the clear ──
+
+    // ── `SNS-c`: a late poll pass never replaces a newer tach reading ──
+
+    fn tach(rpm: Option<u16>, updated_at: Instant) -> HwmonFanState {
+        HwmonFanState {
+            id: "hwmon:pump".into(),
+            rpm,
+            last_commanded_pwm: None,
+            pwm_readback_pct: None,
+            pwm_commanded_pct: None,
+            alarm: None,
+            pwm_enable_mode: None,
+            updated_at,
+        }
+    }
+
+    /// The engine read the pump stopped a second ago; the poll pass that lands
+    /// now read it turning eight seconds ago. The stall stands, at its own age,
+    /// and eviction does not take the entry for one nothing has refreshed.
+    #[test]
+    fn a_late_poll_pass_does_not_replace_a_newer_tach_reading() {
+        let cache = StateCache::new();
+        let now = Instant::now();
+        let (engine_at, poll_at) = (now - Duration::from_secs(1), now - Duration::from_secs(8));
+        cache.record_hwmon_command(
+            HwmonFanState {
+                last_commanded_pwm: Some(60),
+                pwm_commanded_pct: Some(60),
+                ..tach(Some(0), engine_at)
+            },
+            false,
+        );
+        cache.update_hwmon_fans(vec![HwmonFanState {
+            last_commanded_pwm: Some(40),
+            pwm_readback_pct: Some(40),
+            alarm: Some(true),
+            ..tach(Some(1200), poll_at)
+        }]);
+        cache.retain_fresh_hwmon_fans(Duration::from_secs(5));
+
+        let snap = cache.snapshot();
+        let fan = snap.hwmon_fans.get("hwmon:pump").expect("not evicted");
+        assert_eq!((fan.rpm, fan.updated_at), (Some(0), engine_at));
+        assert_eq!(fan.last_commanded_pwm, Some(60));
+        // What only the poll samples still arrives, and a fan seen turning counts.
+        assert_eq!((fan.alarm, fan.pwm_readback_pct), (Some(true), Some(40)));
+        assert!(snap.hwmon_seen_spinning.contains("hwmon:pump"));
+    }
+
+    /// The other way round, and the ordinary case: a newer reading replaces an
+    /// older one from either producer, and a late command is still recorded.
+    #[test]
+    fn a_newer_tach_reading_replaces_an_older_one_from_either_producer() {
+        let cache = StateCache::new();
+        let now = Instant::now();
+        let at = |secs| now - Duration::from_secs(secs);
+        let read = || cache.read_with(|s| s.hwmon_fans["hwmon:pump"].clone());
+
+        cache.record_hwmon_command(tach(Some(900), at(4)), false);
+        cache.update_hwmon_fans(vec![tach(Some(1000), at(3))]);
+        assert_eq!((read().rpm, read().updated_at), (Some(1000), at(3)));
+        cache.record_hwmon_command(tach(Some(1100), at(2)), false);
+        assert_eq!((read().rpm, read().updated_at), (Some(1100), at(2)));
+
+        cache.record_hwmon_command(
+            HwmonFanState {
+                pwm_commanded_pct: Some(70),
+                ..tach(Some(1), at(3))
+            },
+            false,
+        );
+        assert_eq!((read().rpm, read().updated_at), (Some(1100), at(2)));
+        assert_eq!(read().pwm_commanded_pct, Some(70));
+    }
 
     #[test]
     fn a_fan_write_failure_is_failing_from_the_streak_until_it_ages_out() {

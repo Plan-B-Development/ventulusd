@@ -1,7 +1,7 @@
 //! Read temperature values from hwmon sysfs.
 
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::Instant;
 
 use crate::error::HwmonError;
 use crate::hwmon::types::{SensorDescriptor, SensorReading};
@@ -58,6 +58,7 @@ const PLAUSIBLE_MAX_C: f64 = 250.0;
 /// An implausible value is an **error**, not a clamped reading (DEC-288) — see the
 /// rejection below for why that distinction is safety-critical.
 pub fn read_temp(descriptor: &SensorDescriptor) -> Result<SensorReading, HwmonError> {
+    let read_at = Instant::now();
     if let Some(enable_path) = disabled_sensor_enable_path(descriptor) {
         return Err(HwmonError::ReadError {
             path: enable_path,
@@ -127,7 +128,7 @@ pub fn read_temp(descriptor: &SensorDescriptor) -> Result<SensorReading, HwmonEr
         kind: descriptor.kind,
         label: descriptor.label.clone(),
         value_c,
-        timestamp: SystemTime::now(),
+        read_at,
         source: descriptor.source,
         chip_name: descriptor.chip_name.clone(),
         temp_type: descriptor.temp_type,

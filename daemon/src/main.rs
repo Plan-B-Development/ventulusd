@@ -3047,10 +3047,10 @@ async fn async_main(cli: CliOptions) {
     // restore-and-exit, so systemd brings the daemon back with a live loop.
     //
     // This catches the loop *dying*. A wedged blocking read leaves the task
-    // alive, so supervision never fires — that case is covered one level down by
-    // DEC-272, which bounds the blocking join with the freshness budget and holds
-    // the outstanding handle instead of stacking a new read behind it. The loop
-    // keeps ticking through a wedge; its readings age out and the freshness
+    // alive, so supervision never fires — that case is covered one level down:
+    // the loop never waits for a read, holds the outstanding one instead of
+    // stacking another behind it (DEC-272), and reads the CPU temperatures in a
+    // pass of their own. What the wedged pass reads ages out, and the freshness
     // filters act on that.
     let (hwmon_poll_handle, hwmon_dead_rx) = spawn_supervised(async move {
         ventulusd::polling::hwmon_poll_loop(
@@ -3120,7 +3120,13 @@ async fn async_main(cli: CliOptions) {
         let seed_interval = hwmon_interval;
         tokio::spawn(async move {
             for _ in 0..30u32 {
-                if !seed_state.cache.snapshot().sensors.is_empty() {
+                // Stamped once every pass has come back, so the scan does not
+                // run on a cache that has the board's sensors but not yet the
+                // CPU's.
+                if seed_state
+                    .cache
+                    .read_with(|s| s.subsystem_timestamps.hwmon.is_some())
+                {
                     break;
                 }
                 tokio::time::sleep(seed_interval).await;

@@ -252,7 +252,9 @@ mod tests {
         // Enabled: the DIMM is the board evidence that rejects a 0 °C CPU.
         let outcome = read_sensor_values(&descriptors);
         assert!(outcome.failures.is_empty());
-        let rejected = plausibility::implausibly_low_cpu_readings(&outcome.readings);
+        let board_c =
+            plausibility::hottest_board_c(outcome.readings.iter().map(|r| (r.kind, r.value_c)));
+        let rejected = plausibility::implausibly_low_cpu_readings(&outcome.readings, board_c);
         assert_eq!(rejected.len(), 1, "the DIMM must count as board evidence");
         assert!(rejected[0].id.contains("k10temp"));
 

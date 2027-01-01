@@ -1,6 +1,6 @@
 //! Sensor data types for the hwmon subsystem.
 
-use std::time::SystemTime;
+use std::time::Instant;
 
 /// Curated subset of hwmon temperature-threshold sysfs attributes (DEC-117).
 ///
@@ -132,8 +132,9 @@ pub struct SensorReading {
     pub label: String,
     /// Temperature in degrees Celsius.
     pub value_c: f64,
-    /// When this reading was taken.
-    pub timestamp: SystemTime,
+    /// Taken just BEFORE the value was read, so a read that hangs is as old as
+    /// its start ([SAFETY]: the thermal emergency acts on fresh readings only).
+    pub read_at: Instant,
     /// Where the reading came from.
     pub source: SensorSource,
     /// Hwmon chip name (e.g. "k10temp", "nct6683", "it8696").

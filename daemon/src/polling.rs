@@ -27,6 +27,7 @@ fn boottime_now() -> Duration {
 }
 
 use crate::health::cache::StateCache;
+use crate::health::sensor_failure::{SensorFailureTracker, TrackerEvent};
 use crate::health::state::{
     AioPumpState, AmdGpuFanState, CachedSensorReading, DeviceLabel, HwmonFanState, MonitorFanState,
     OpenFanState,
@@ -37,27 +38,13 @@ use crate::hwmon::intel_gpu_detect::IntelGpuInfo;
 use crate::hwmon::inventory::FanInputDescriptor;
 use crate::hwmon::nouveau_detect::NouveauGpuInfo;
 use crate::hwmon::nvml::NvmlBackend;
-use crate::hwmon::types::{SensorKind, SensorReading};
+use crate::hwmon::types::{SensorDescriptor, SensorKind, SensorReading};
+use crate::hwmon::SensorReadOutcome;
 use crate::serial::protocol::Command;
 use crate::serial::transport::{send_command, SerialTransport};
 
-/// One poll leg's sensor result.
-///
-/// The `Vec<PathBuf>` rides alongside a freshly discovered descriptor set and names
-/// the hwmon directories that pass could not read — the chips whose absence from
-/// the set is NOT evidence their sensors have vanished ([SAFETY] DEC-272 round 2).
-type SensorLegResult = Result<
-    (
-        Option<(
-            Vec<crate::hwmon::types::SensorDescriptor>,
-            Vec<std::path::PathBuf>,
-        )>,
-        crate::hwmon::SensorReadOutcome,
-    ),
-    crate::error::HwmonError,
->;
-
-/// Convert hwmon `SensorReading` (with `SystemTime`) into cache `CachedSensorReading` (with `Instant`).
+/// Convert an hwmon `SensorReading` into the cache's `CachedSensorReading`, which is
+/// as old as the read, not as the pass that carried it.
 fn to_cached(reading: &SensorReading) -> CachedSensorReading {
     use crate::hwmon::types::SensorSource;
     let source = match reading.source {
@@ -72,7 +59,7 @@ fn to_cached(reading: &SensorReading) -> CachedSensorReading {
         label: reading.label.clone(),
         value_c: reading.value_c,
         source,
-        updated_at: Instant::now(),
+        updated_at: reading.read_at,
         // Rate and min/max are computed by the cache on update
         rate_c_per_s: None,
         session_min_c: None,
@@ -107,10 +94,500 @@ fn derive_aio_state(sensors: &[CachedSensorReading], now: Instant) -> Option<Aio
     })
 }
 
+/// Which of the loop's three temperature passes reads a sensor.
+///
+/// [SAFETY] The CPU and the coolant temperatures are what the thermal emergency
+/// acts on, so each has a pass of its own: a drive, a graphics card or a USB
+/// cooler whose read hangs costs its own readings and never these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SensorGroup {
+    Cpu,
+    Coolant,
+    /// Board, drive and GPU temperatures.
+    Other,
+}
+
+impl SensorGroup {
+    const ALL: [Self; 3] = [Self::Cpu, Self::Coolant, Self::Other];
+
+    fn of(kind: SensorKind) -> Self {
+        match kind {
+            SensorKind::CpuTemp => Self::Cpu,
+            SensorKind::CoolantTemp => Self::Coolant,
+            SensorKind::MbTemp | SensorKind::DiskTemp | SensorKind::GpuTemp => Self::Other,
+        }
+    }
+}
+
+/// What one temperature pass read, and the descriptor set it read it from.
+struct SensorPass {
+    descriptors: Arc<Vec<SensorDescriptor>>,
+    outcome: SensorReadOutcome,
+}
+
+/// Everything the third pass reads: the remaining temperatures, the header
+/// tachometers and the graphics cards.
+struct OtherPass {
+    sensors: SensorPass,
+    nvml_temps: Vec<SensorReading>,
+    fans: Vec<HwmonFanState>,
+    gpu_fans: Vec<AmdGpuFanState>,
+}
+
+/// Read `descriptors` as one moment: every reading carries the time taken
+/// before the first of them.
+///
+/// [SAFETY] For the sensors a safety rule reduces to their hottest FRESH value.
+/// With a stamp each, a sensor read after a slow one would be the only fresh
+/// one left, and a cooler channel could release an emergency the hot one
+/// latched. Sharing the earliest, they go stale together, and stale holds.
+fn read_as_one_moment(descriptors: Arc<Vec<SensorDescriptor>>) -> SensorPass {
+    let started = Instant::now();
+    let mut outcome = crate::hwmon::read_sensor_values(&descriptors);
+    for reading in &mut outcome.readings {
+        reading.read_at = started;
+    }
+    SensorPass {
+        descriptors,
+        outcome,
+    }
+}
+
+fn read_other_pass(
+    descriptors: Arc<Vec<SensorDescriptor>>,
+    headers: &[crate::hwmon::pwm_discovery::PwmHeaderDescriptor],
+    gpus: &crate::hwmon::gpu_inventory::GpuSet,
+) -> OtherPass {
+    // NVIDIA NVML telemetry (opt-in, read-only, DEC-204), empty when disabled or
+    // absent: blocking C calls with no timeout. Before the tachometers, whose
+    // stamps decide at the end of the pass whether a header is still answering.
+    let (nvml_temps, nvml_fans) = read_nvml_states(&*gpus.nvml);
+    let outcome = crate::hwmon::read_sensor_values(&descriptors);
+    let fans = read_hwmon_fan_states(headers);
+    // AMD + Intel + NVIDIA discrete GPU fans share the cache `gpu_fans` map,
+    // distinguished by their ID prefix (`amd_gpu:` / `intel_gpu:` /
+    // `nvidia_gpu:`). Intel + nouveau + NVML are read-only (last_commanded_pct None).
+    let mut gpu_fans = read_gpu_fan_states(&gpus.amd);
+    gpu_fans.extend(read_intel_fan_states(&gpus.intel));
+    // nouveau and NVML both mint `nvidia_gpu:<BDF>` ids, but they can never
+    // collide for the same BDF: nouveau (open) and the proprietary driver that
+    // provides libnvidia-ml are mutually exclusive kernel modules per GPU, so
+    // each BDF is produced by at most one of the two.
+    gpu_fans.extend(read_nouveau_fan_states(&gpus.nouveau));
+    gpu_fans.extend(nvml_fans);
+    OtherPass {
+        sensors: SensorPass {
+            descriptors,
+            outcome,
+        },
+        nvml_temps,
+        fans,
+        gpu_fans,
+    }
+}
+
+/// True when both sets name the same sensors at the same paths, whatever their
+/// threshold snapshots say.
+fn same_sensors(a: &[SensorDescriptor], b: &[SensorDescriptor]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.id == b.id && a.kind == b.kind && a.input_path == b.input_path)
+}
+
+/// One kind of blocking read, never more than one at a time.
+///
+/// [SAFETY] DEC-272 (register row 01-b). `spawn_blocking` CANNOT be cancelled:
+/// giving up on the join abandons the handle, never the thread. Spawning a fresh
+/// read every tick while a wedged one still holds its thread fills tokio's
+/// blocking pool (512 by default) in roughly 8.5 minutes at 1 Hz, and once it is
+/// full EVERY `spawn_blocking` in the process starves — including the profile
+/// engine's PWM writes. So a pass still out is waited for, and never repeated.
+struct Pass<T> {
+    what: &'static str,
+    pending: Option<tokio::task::JoinHandle<T>>,
+    started: Instant,
+    overdue_ticks: u32,
+}
+
+impl<T: Send + 'static> Pass<T> {
+    fn new(what: &'static str) -> Self {
+        Self {
+            what,
+            pending: None,
+            started: Instant::now(),
+            overdue_ticks: 0,
+        }
+    }
+
+    /// Start the read unless the last one is still out. Returns whether it did.
+    fn start(&mut self, read: impl FnOnce() -> T + Send + 'static) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        self.started = Instant::now();
+        self.overdue_ticks = 0;
+        self.pending = Some(tokio::task::spawn_blocking(read));
+        true
+    }
+
+    /// The outstanding read's result, or `None` if it panicked. Pending for ever
+    /// while nothing is out. Cancel-safe: dropped early, the read stays out.
+    async fn finished(&mut self) -> Option<T> {
+        let Some(handle) = self.pending.as_mut() else {
+            return std::future::pending().await;
+        };
+        let joined = handle.await;
+        self.pending = None;
+        if self.overdue_ticks > 0 {
+            log::info!("hwmon poll: {} returned", self.what);
+        }
+        joined
+            .inspect_err(|e| log::error!("hwmon poll: {} panicked: {e}", self.what))
+            .ok()
+    }
+
+    /// Say so in the journal when the read has outlived `budget`: once, then a
+    /// reminder every 60 ticks. Called once per tick. Returns when an overdue
+    /// read was started.
+    fn note_overdue(&mut self, budget: Duration) -> Option<Instant> {
+        if self.pending.is_none() || self.started.elapsed() <= budget {
+            return None;
+        }
+        self.overdue_ticks += 1;
+        if self.overdue_ticks == 1 {
+            log::warn!(
+                "hwmon poll: {} exceeded its freshness budget — what it reads will age \
+                 until it returns",
+                self.what
+            );
+        } else if self.overdue_ticks.is_multiple_of(60) {
+            log::error!(
+                "hwmon poll: {} is still out after {} s",
+                self.what,
+                self.started.elapsed().as_secs()
+            );
+        }
+        Some(self.started)
+    }
+}
+
+/// One group's sensors and what the loop knows about reading them.
+struct SensorSet {
+    descriptors: Arc<Vec<SensorDescriptor>>,
+    /// DEC-193: per-descriptor read-failure streaks, the re-discovery throttle,
+    /// and quarantine of present-but-unreadable sensors (e.g. an `ath12k` WiFi
+    /// temp while the radio is down). One per group, because a tracker takes
+    /// every descriptor it is shown that did not fail as having read.
+    tracker: SensorFailureTracker,
+    /// When this group's last pass came back.
+    completed_at: Option<Instant>,
+    /// A discovery changed the set since a pass last started on it.
+    reread: bool,
+    /// The tracker's request for a re-discovery has been taken. It goes on asking
+    /// until this group's next pass is back, which can be a long time.
+    probed: bool,
+}
+
+/// What [`hwmon_poll_loop`] knows about the sensors, and the only thing that
+/// publishes them. Owned by that one task, so the sensor map keeps its single
+/// writer however many passes feed it.
+struct SensorFeed {
+    cache: Arc<StateCache>,
+    history: Arc<crate::health::history::HistoryRing>,
+    sets: [SensorSet; 3],
+    /// [SAFETY] DEC-272 round 2: ids of sensors on chips the last discovery pass
+    /// could not speak for. Their cached readings are exempt from vanished-sensor
+    /// eviction; every other chip's are not. Sticky across non-discovery ticks,
+    /// which is safe BECAUSE it is per-chip — a wholesale "the list is untrusted"
+    /// flag could pin eviction off for the whole process, since a chip that
+    /// contributes no descriptors also never triggers a rediscovery.
+    protected_ids: Vec<String>,
+    /// NVML temperatures (DEC-204) carry no descriptor: the ids the last pass
+    /// over the graphics cards read, so eviction does not take them for vanished.
+    nvml_ids: Vec<String>,
+    discovered_once: bool,
+    /// When the discovery now overdue was started. Unlike the other passes it is
+    /// not due every tick, so only one that is stuck says anything about hwmon.
+    discovery_stuck_since: Option<Instant>,
+}
+
+impl SensorFeed {
+    fn new(cache: Arc<StateCache>, history: Arc<crate::health::history::HistoryRing>) -> Self {
+        Self {
+            cache,
+            history,
+            sets: SensorGroup::ALL.map(|_| SensorSet {
+                descriptors: Arc::new(Vec::new()),
+                tracker: SensorFailureTracker::new(
+                    crate::constants::SENSOR_READ_FAIL_REDISCOVER_STREAK,
+                ),
+                completed_at: None,
+                reread: false,
+                probed: false,
+            }),
+            protected_ids: Vec::new(),
+            nvml_ids: Vec::new(),
+            discovered_once: false,
+            discovery_stuck_since: None,
+        }
+    }
+
+    fn set(&mut self, group: SensorGroup) -> &mut SensorSet {
+        &mut self.sets[group as usize]
+    }
+
+    fn cpu_temp_missing(&self) -> bool {
+        self.sets[SensorGroup::Cpu as usize].descriptors.is_empty()
+    }
+
+    fn descriptors(&self) -> impl Iterator<Item = &SensorDescriptor> {
+        self.sets.iter().flat_map(|s| s.descriptors.iter())
+    }
+
+    /// Ids whose read failures have earned a re-discovery (DEC-193), once each.
+    fn take_rediscovery_ids(&mut self) -> Vec<String> {
+        let mut ids = Vec::new();
+        for set in self.sets.iter_mut().filter(|s| !s.probed) {
+            let asking = set.tracker.rediscovery_ids();
+            set.probed = !asking.is_empty();
+            ids.extend(asking.into_iter().map(str::to_string));
+        }
+        ids
+    }
+
+    /// The set to read for `group` now, which settles any re-read it was due.
+    fn take_for_pass(&mut self, group: SensorGroup) -> Arc<Vec<SensorDescriptor>> {
+        let set = self.set(group);
+        set.reread = false;
+        set.descriptors.clone()
+    }
+
+    /// Adopt a discovery's descriptors, and evict what has vanished.
+    fn adopt(&mut self, found: crate::hwmon::discovery::SensorDiscovery, announce: bool) {
+        if !self.discovered_once || announce {
+            log::info!(
+                "Sensor discovery: {} sensor(s) cached",
+                found.descriptors.len()
+            );
+        }
+        // [SAFETY] DEC-272 round 2. A pass that could not read a chip yields a
+        // partial set; adopting it is fine (the readable sensors still work), but
+        // that chip's absence is not proof its sensors are GONE. Resolve the
+        // unreadable directories against the PREVIOUS descriptor set, because that
+        // is the only place the mapping from chip to sensor id survives once the
+        // chip stops enumerating.
+        let protected: Vec<String> = self
+            .descriptors()
+            .filter(|d| {
+                found
+                    .unreadable_dirs
+                    .iter()
+                    .any(|dir| Path::new(&d.input_path).starts_with(dir))
+            })
+            .map(|d| d.id.clone())
+            .collect();
+        if !protected.is_empty() && self.protected_ids != protected {
+            log::warn!(
+                "Sensor discovery could not read {} chip(s) — {} cached reading(s) are \
+                 exempt from vanished-sensor eviction until a pass reads them again: {}",
+                found.unreadable_dirs.len(),
+                protected.len(),
+                protected.join(", ")
+            );
+        }
+        self.protected_ids = protected;
+
+        let mut fresh = SensorGroup::ALL.map(|_| Vec::new());
+        for d in found.descriptors {
+            fresh[SensorGroup::of(d.kind) as usize].push(d);
+        }
+        for (set, fresh) in self.sets.iter_mut().zip(fresh) {
+            // A changed set is read at once rather than at the next tick, so a
+            // CPU sensor that has just appeared is not left unread for a second.
+            set.reread |= !self.discovered_once || !same_sensors(&set.descriptors, &fresh);
+            set.descriptors = Arc::new(fresh);
+        }
+        self.discovered_once = true;
+        self.evict_vanished();
+    }
+
+    /// Publish one group's pass: its readings, its failures, and how complete
+    /// the daemon's view of hwmon now is.
+    fn publish(&mut self, group: SensorGroup, pass: SensorPass, extra: Vec<SensorReading>) {
+        let SensorReadOutcome {
+            mut readings,
+            mut failures,
+        } = pass.outcome;
+
+        // 294-c: a CPU reading that is individually plausible but absurd beside
+        // the board is reclassified as a read FAILURE here, before the tracker
+        // runs, so it takes the DEC-193 path — quarantined, logged once, surfaced
+        // as `unavailable_sensors[]`, and recovered by itself when the channel
+        // reads sanely again. `read_temp` cannot do it: it sees one descriptor.
+        //
+        // The board is read in another pass, so it is judged against the last
+        // board temperature cached, however old: a board seen warm is still
+        // evidence that a CPU near freezing beside it is a broken channel.
+        if group == SensorGroup::Cpu {
+            let board = &self.sets[SensorGroup::Other as usize];
+            let board_unread = board.completed_at.is_none()
+                && board
+                    .descriptors
+                    .iter()
+                    .any(|d| d.kind == SensorKind::MbTemp);
+            let implausible = if board_unread {
+                crate::hwmon::plausibility::unproven_low_cpu_readings(&readings)
+            } else {
+                let board_c = self.cache.read_with(|state| {
+                    crate::hwmon::plausibility::hottest_board_c(
+                        state.sensors.values().map(|s| (s.kind, s.value_c)),
+                    )
+                });
+                crate::hwmon::plausibility::implausibly_low_cpu_readings(&readings, board_c)
+            };
+            readings.retain(|r| implausible.iter().all(|f| f.id != r.id));
+            failures.extend(implausible);
+        }
+
+        let protected = &self.protected_ids;
+        let set = &mut self.sets[group as usize];
+        if same_sensors(&pass.descriptors, &set.descriptors) {
+            set.probed = false;
+            // DEC-193: advance the failure tracker. It quarantines a
+            // still-present-but-unreadable sensor after one re-discovery probe
+            // (logged once), recovers it on the next good read (logged once), and
+            // forgets a genuinely unbound descriptor.
+            for event in set
+                .tracker
+                .record_tick(&set.descriptors, &failures, Instant::now())
+            {
+                match event {
+                    TrackerEvent::Quarantined { id, reason } => log::warn!(
+                        "Sensor {id} unreadable ({reason}); suppressing further \
+                         read-failure logs until it recovers"
+                    ),
+                    TrackerEvent::Recovered { id } => {
+                        log::info!("Sensor {id} is readable again")
+                    }
+                }
+            }
+        } else {
+            // A discovery replaced the set while this pass was out. What it says
+            // about a sensor that is gone, or is now another kind, is not news.
+            readings.retain(|r| {
+                protected.contains(&r.id)
+                    || set
+                        .descriptors
+                        .iter()
+                        .any(|d| d.id == r.id && d.kind == r.kind)
+            });
+        }
+        set.completed_at = Some(Instant::now());
+
+        readings.extend(extra);
+        for r in &readings {
+            self.history.record(&r.id, r.value_c);
+        }
+        let cached: Vec<CachedSensorReading> = readings.iter().map(to_cached).collect();
+        // DEC-156: surfaces coolant temp on /status + /poll when a cooler exists.
+        let aio = derive_aio_state(
+            &cached,
+            readings.first().map_or_else(Instant::now, |r| r.read_at),
+        );
+        // `/status` reports hwmon as old as its oldest pass: the CPU pass going
+        // round on time must not hide the other one being stuck. `None` sorts
+        // first, so until every pass has come back once there is no time to give.
+        let hwmon_as_of = self
+            .sets
+            .iter()
+            .map(|s| s.completed_at)
+            .min()
+            .flatten()
+            .map(|at| self.discovery_stuck_since.map_or(at, |since| at.min(since)));
+        log::debug!("hwmon poll: {} {group:?} sensors updated", cached.len());
+        self.cache.publish_sensor_pass(cached, hwmon_as_of);
+        if let Some(aio) = aio {
+            self.cache.update_aio(aio);
+        }
+
+        // Sync the quarantine set into the cache: evicts any stale reading for an
+        // unavailable sensor and surfaces it on /status + /poll (display-only).
+        // Cheap no-op when none.
+        let mut unavailable: Vec<_> = self
+            .sets
+            .iter()
+            .flat_map(|s| s.tracker.unavailable())
+            .collect();
+        unavailable.sort_by(|a, b| a.id.cmp(&b.id));
+        self.cache.update_unavailable_sensors(unavailable);
+    }
+
+    /// Evict readings whose sensor has VANISHED (DEC-272, 01-c). The quarantine
+    /// covers present-but-unreadable; this covers the descriptor that is simply
+    /// gone, which the tracker forgets and so never reports — leaving its reading
+    /// cached forever and keeping `CpuReading::Absent` unreachable.
+    ///
+    /// [SAFETY] DEC-272 round 2 — evict on absence, EXCEPT for chips the last
+    /// discovery could not read.
+    ///
+    /// `discover_sensors` skips a chip whose own metadata will not read, so a
+    /// transient sysfs failure returns Ok with that chip's sensors missing.
+    /// Evicting on that evidence took a live CPU sensor to `CpuReading::Absent`,
+    /// which DEC-269's stale-hold does not cover.
+    ///
+    /// Protection is per-chip rather than a global suspension. A global one is
+    /// worse than it looks: a skipped chip contributes no descriptors, so it can
+    /// never produce a read failure, never earns a rediscovery, and — unless it
+    /// held the only CpuTemp — never re-triggers a pass at all. Eviction would
+    /// then stay off until `/hwmon/rescan` or a restart, silently re-opening row
+    /// 01-c for every OTHER chip too.
+    ///
+    /// A genuinely REMOVED chip leaves no directory, is never listed as
+    /// unreadable, and still evicts on the very next discovery.
+    fn evict_vanished(&self) {
+        let live: std::collections::HashSet<String> = self
+            .descriptors()
+            .map(|d| &d.id)
+            .chain(&self.protected_ids)
+            .chain(&self.nvml_ids)
+            .cloned()
+            .collect();
+        self.cache.retain_sensors(&live);
+    }
+
+    /// Publish the third pass: its temperatures, then the fans.
+    fn publish_other(&mut self, pass: OtherPass, fan_max_age: Duration) {
+        self.nvml_ids = pass.nvml_temps.iter().map(|r| r.id.clone()).collect();
+        self.publish(SensorGroup::Other, pass.sensors, pass.nvml_temps);
+        self.evict_vanished();
+
+        if !pass.fans.is_empty() {
+            self.cache.update_hwmon_fans(pass.fans);
+        }
+        // OFS-m: drop fan entries nothing has refreshed. Deliberately OUTSIDE the
+        // `is_empty` guard above — a tick where *every* header went unreadable
+        // produces an empty batch, and that is precisely the case that used to
+        // leave the whole map frozen and ageing forever.
+        self.cache.retain_fresh_hwmon_fans(fan_max_age);
+        if !pass.gpu_fans.is_empty() {
+            self.cache.update_gpu_fans(pass.gpu_fans);
+        }
+    }
+}
+
 /// Run the hwmon sensor polling loop.
 ///
 /// Reads all hwmon temperature sensors every `interval`, and RPM/PWM for
 /// all discovered PWM headers, pushing results into the cache.
+///
+/// [SAFETY] Four blocking passes, each on its own thread and each at most one at
+/// a time ([`Pass`]): sensor discovery, the CPU temperatures, the coolant
+/// temperatures, and everything else. A sysfs read has no timeout — an NVMe
+/// drive can hold one for 60 s, and a faulty graphics driver for ever — so the
+/// readings the thermal emergency acts on must not queue behind anything that
+/// is not one of them. Nothing here waits for a pass: the loop goes on ticking,
+/// and ends at once on shutdown, with any number of them stuck.
 ///
 /// Sensor descriptors are discovered once and cached (DEC-133); per-tick
 /// work touches only `temp*_input` value files. Re-discovery (which
@@ -147,9 +624,6 @@ pub async fn hwmon_poll_loop(
     sensor_rescan: Arc<std::sync::atomic::AtomicBool>,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    use crate::health::sensor_failure::{SensorFailureTracker, TrackerEvent};
-    use crate::hwmon::types::{SensorDescriptor, SensorKind};
-    use crate::hwmon::SensorReadOutcome;
     use std::sync::atomic::Ordering;
 
     // DEC-267/269: this loop owns the interval, so it publishes it — the profile
@@ -172,390 +646,141 @@ pub async fn hwmon_poll_loop(
     let board_vendor = crate::hwmon::chip_db::read_board_info_from(dmi_root).vendor;
     let hwmon_root = hwmon_root.to_path_buf();
     let headers = Arc::new(headers);
+    let fan_max_age = interval.saturating_mul(crate::constants::HWMON_FAN_STALE_INTERVALS);
     let mut tick = tokio::time::interval(interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    let mut consecutive_errors: u32 = 0;
-    // DEC-272: the in-flight blocking read, held across ticks so a wedged one is
-    // re-awaited rather than re-spawned. See the [SAFETY] note at the await site.
-    type PollTickOutput = (SensorLegResult, Vec<HwmonFanState>, Vec<AmdGpuFanState>);
-    let mut pending: Option<tokio::task::JoinHandle<PollTickOutput>> = None;
-    // Set when the read now in flight was spawned with discovery enabled, and
-    // read when that read's result is processed — which, since DEC-272, can be a
-    // later tick than the one that spawned it.
+    let mut feed = SensorFeed::new(cache.clone(), history);
+    let mut discovery = Pass::new("sensor discovery");
+    let mut cpu = Pass::new("the CPU temperature read");
+    let mut coolant = Pass::new("the coolant temperature read");
+    let mut other = Pass::new("the board, drive, GPU and fan read");
+
+    // Kept until a discovery STARTS, so a request made while one is out gets one
+    // of its own: the one that is out may already have passed the chip.
+    let mut discovery_wanted = false;
     let mut rescan_requested = false;
+    let mut announce_discovery = false;
+    let mut discovery_errors: u32 = 0;
     let mut prev_boot: Option<Duration> = None;
     let mut prev_mono: Option<Instant> = None;
 
-    // DEC-133: cached sensor descriptor set. `Arc` so each tick's spawn_blocking
-    // can borrow the set without cloning descriptor contents.
-    let mut descriptors: Arc<Vec<SensorDescriptor>> = Arc::new(Vec::new());
-    // [SAFETY] DEC-272 round 2: `device_id`s of chips the last discovery pass
-    // could not speak for. Their cached readings are exempt from vanished-sensor
-    // eviction; every other chip's are not. Sticky across non-discovery ticks,
-    // which is safe BECAUSE it is per-chip — a wholesale "the list is untrusted"
-    // flag could pin eviction off for the whole process, since a chip that
-    // contributes no descriptors also never triggers a rediscovery.
-    let mut protected_ids: Vec<String> = Vec::new();
-    let mut discovered_once = false;
-    // DEC-193: owns per-descriptor read-failure streaks, the re-discovery
-    // throttle, and quarantine of present-but-unreadable sensors (e.g. an
-    // `ath12k` WiFi temp while the radio is down) so they cannot spam the
-    // journal and are surfaced as "unavailable" instead.
-    let mut failure_tracker =
-        SensorFailureTracker::new(crate::constants::SENSOR_READ_FAIL_REDISCOVER_STREAK);
-
     loop {
+        let mut ticked = false;
         tokio::select! {
             // [SAFETY] DEC-272 round 2. `biased` — shutdown is polled FIRST.
-            // Unbiased, `select!` chooses randomly among ready branches, and after
-            // a wedged read's freshness budget elapses BOTH are ready (the tick is
-            // overdue, the shutdown flag is set). SIGTERM was therefore observed
-            // after 5 s x a geometric number of rounds — measured 4.5 s, 9.5 s,
-            // 4.5 s across three runs, with no bound on the tail. The daemon did
-            // stop, just unpredictably slowly, and that is the window in which
-            // systemd escalates to SIGKILL and the hardware is left where it lay.
+            // Unbiased, `select!` chooses randomly among ready branches, so
+            // SIGTERM could lose to a due tick any number of times, and that is
+            // the window in which systemd escalates to SIGKILL and the hardware is
+            // left where it lay. Then the CPU, so its readings wait for nothing.
             biased;
             _ = shutdown.changed() => {
                 log::info!("hwmon poll loop shutting down");
                 return;
             }
-            _ = tick.tick() => {}
-        }
-
-        // Detect system suspend/resume via CLOCK_BOOTTIME vs CLOCK_MONOTONIC gap.
-        // CLOCK_MONOTONIC pauses during suspend; CLOCK_BOOTTIME does not.
-        let now_boot = boottime_now();
-        let now_mono = Instant::now();
-        if let (Some(pb), Some(pm)) = (prev_boot, prev_mono) {
-            let boot_delta = now_boot.saturating_sub(pb);
-            let mono_delta = now_mono.duration_since(pm);
-            let suspend_gap = boot_delta.saturating_sub(mono_delta);
-            if suspend_gap > Duration::from_secs(3) {
-                log::info!(
-                    "System resume detected (suspended ~{:.0}s). \
-                     Signalling hwmon manual mode reset.",
-                    suspend_gap.as_secs_f64()
-                );
-                cache.set_resume_detected();
+            Some(pass) = cpu.finished() => feed.publish(SensorGroup::Cpu, pass, Vec::new()),
+            Some(pass) = coolant.finished() => {
+                feed.publish(SensorGroup::Coolant, pass, Vec::new())
             }
-        }
-        prev_boot = Some(now_boot);
-        prev_mono = Some(now_mono);
-
-        // Wait for this tick's blocking read, starting one only if the previous
-        // tick's is not still running.
-        //
-        // [SAFETY] DEC-272 (register row 01-b). `spawn_blocking` CANNOT be
-        // cancelled: a timeout abandons the join, never the thread. Spawning a
-        // fresh read every tick while a wedged one still holds its thread fills
-        // tokio's blocking pool (512 by default) in roughly 8.5 minutes at 1 Hz,
-        // and once it is full EVERY `spawn_blocking` in the process starves —
-        // including the profile engine's PWM writes. That turns a stalled sensor
-        // feed into a dead sole writer, so single-flight here is load-bearing
-        // rather than tidiness. Re-awaiting `&mut handle` is cancel-safe, so an
-        // abandoned read is picked back up where it left off, not restarted.
-        let mut handle = match pending.take() {
-            Some(h) => h,
-            None => {
-                // DEC-133/DEC-193: decide whether this tick re-runs sensor discovery.
-                // The failure tracker grants a still-failing descriptor exactly one
-                // re-discovery (the "did it actually unbind?" probe); once quarantined it
-                // no longer asks, which is what ends the per-`threshold` re-discovery spam.
-                rescan_requested = sensor_rescan.swap(false, Ordering::SeqCst);
-                let wants_rediscovery = failure_tracker.wants_rediscovery();
-                let cpu_temp_missing = descriptors.iter().all(|d| d.kind != SensorKind::CpuTemp);
-                let needs_discovery =
-                    !discovered_once || rescan_requested || wants_rediscovery || cpu_temp_missing;
-                if rescan_requested {
-                    log::info!(
-                        "Sensor descriptor refresh requested (a rescan, or a newly found GPU)"
-                    );
-                } else if wants_rediscovery && discovered_once {
-                    log::warn!(
-                        "Re-discovering sensors after persistent read failures on {:?}",
-                        failure_tracker.rediscovery_ids()
-                    );
+            Some(found) = discovery.finished() => match found {
+                Ok(found) => {
+                    discovery_errors = 0;
+                    feed.adopt(found, std::mem::take(&mut announce_discovery));
                 }
+                Err(e) => {
+                    discovery_wanted = true;
+                    note_discovery_error(&mut discovery_errors, &e);
+                }
+            },
+            Some(pass) = other.finished() => feed.publish_other(pass, fan_max_age),
+            _ = tick.tick() => ticked = true,
+        }
 
-                // Run blocking sysfs I/O on the blocking thread pool
+        if ticked {
+            // Detect system suspend/resume via CLOCK_BOOTTIME vs CLOCK_MONOTONIC gap.
+            // CLOCK_MONOTONIC pauses during suspend; CLOCK_BOOTTIME does not.
+            let now_boot = boottime_now();
+            let now_mono = Instant::now();
+            if let (Some(pb), Some(pm)) = (prev_boot, prev_mono) {
+                let boot_delta = now_boot.saturating_sub(pb);
+                let mono_delta = now_mono.duration_since(pm);
+                let suspend_gap = boot_delta.saturating_sub(mono_delta);
+                if suspend_gap > Duration::from_secs(3) {
+                    log::info!(
+                        "System resume detected (suspended ~{:.0}s). \
+                         Signalling hwmon manual mode reset.",
+                        suspend_gap.as_secs_f64()
+                    );
+                    cache.set_resume_detected();
+                }
+            }
+            prev_boot = Some(now_boot);
+            prev_mono = Some(now_mono);
+
+            let budget = cache.cpu_temp_stale_after();
+            feed.discovery_stuck_since = discovery.note_overdue(budget);
+            cpu.note_overdue(budget);
+            coolant.note_overdue(budget);
+            other.note_overdue(budget);
+
+            // DEC-133/DEC-193: decide whether this tick re-runs sensor discovery.
+            // The failure tracker grants a still-failing descriptor exactly one
+            // re-discovery (the "did it actually unbind?" probe); once quarantined
+            // it no longer asks, which is what ends the per-`threshold`
+            // re-discovery spam.
+            if sensor_rescan.swap(false, Ordering::SeqCst) {
+                log::info!("Sensor descriptor refresh requested (a rescan, or a newly found GPU)");
+                rescan_requested = true;
+            }
+            let failing = feed.take_rediscovery_ids();
+            if !failing.is_empty() {
+                log::warn!("Re-discovering sensors after persistent read failures on {failing:?}");
+            }
+            discovery_wanted |= rescan_requested || !failing.is_empty() || feed.cpu_temp_missing();
+            if discovery_wanted {
                 let root = hwmon_root.clone();
                 let vendor = board_vendor.clone();
-                let hdrs = headers.clone();
-                let gpus = gpus.snapshot();
-                let descs = descriptors.clone();
-                tokio::task::spawn_blocking(move || {
-                    // NVIDIA NVML telemetry (opt-in, read-only, DEC-204): GPU temps merge
-                    // into the sensor readings, fan states into the GPU fan set. Both are
-                    // empty when NVML is disabled/absent (the default). Read once per tick.
-                    // Like the sysfs reads below, these are blocking C calls with no
-                    // per-call timeout: an NVIDIA driver fault could stall this tick until
-                    // it returns. The existing backstops bound the blast radius (the
-                    // shutdown-drain timeout still fires; and since DEC-267 the engine
-                    // age-filters CPU readings, so a stall no longer leaves the thermal
-                    // rule evaluating a frozen temperature forever).
-                    //
-                    // DEC-269 recorded that a stall here leaves the task ALIVE, so
-                    // `spawn_supervised` never fires, and named a timeout wrapper
-                    // around the whole blocking leg as the real fix while leaving it
-                    // out of scope. DEC-272 took it: the join is now bounded by
-                    // `cpu_temp_stale_after()` at the await site below, and the
-                    // outstanding handle is re-awaited rather than re-spawned. So a
-                    // stall here no longer stalls the LOOP — readings simply age out
-                    // and the freshness filters act on that.
-                    let (nvml_temps, nvml_fans) = read_nvml_states(&*gpus.nvml);
-                    // Sensor leg: full discovery only when triggered; otherwise the
-                    // hot path reads each cached descriptor's temp*_input file only.
-                    // The read returns successes *and* failures (DEC-193) — the loop owns
-                    // logging/quarantine policy, so this blocking leg stays silent.
-                    let sensors: SensorLegResult = if needs_discovery {
-                        crate::hwmon::discovery::discover_sensors_reporting_skips(&root, &vendor)
-                            .map(|found| {
-                                let mut outcome =
-                                    crate::hwmon::read_sensor_values(&found.descriptors);
-                                outcome.readings.extend(nvml_temps.iter().cloned());
-                                (Some((found.descriptors, found.unreadable_dirs)), outcome)
-                            })
-                    } else {
-                        let mut outcome = crate::hwmon::read_sensor_values(&descs);
-                        outcome.readings.extend(nvml_temps.iter().cloned());
-                        Ok((None, outcome))
-                    };
-                    let fan_states: Vec<HwmonFanState> = read_hwmon_fan_states(&hdrs);
-                    // AMD + Intel + NVIDIA discrete GPU fans share the cache `gpu_fans`
-                    // map, distinguished by their ID prefix (`amd_gpu:` / `intel_gpu:` /
-                    // `nvidia_gpu:`). Intel + nouveau + NVML are read-only (last_commanded_pct None).
-                    let mut gpu_fan_states: Vec<AmdGpuFanState> = read_gpu_fan_states(&gpus.amd);
-                    gpu_fan_states.extend(read_intel_fan_states(&gpus.intel));
-                    // nouveau and NVML both mint `nvidia_gpu:<BDF>` ids, but they can
-                    // never collide for the same BDF: nouveau (open) and the proprietary
-                    // driver that provides libnvidia-ml are mutually exclusive kernel
-                    // modules per GPU, so each BDF is produced by at most one of the two.
-                    gpu_fan_states.extend(read_nouveau_fan_states(&gpus.nouveau));
-                    gpu_fan_states.extend(nvml_fans);
-                    (sensors, fan_states, gpu_fan_states)
-                })
-            }
-        };
-
-        // Budget: `cpu_temp_stale_after()`, reused rather than duplicated as a new
-        // constant. It is already derived from the poll interval, already clamped
-        // and floored, and is by definition the instant the safety ladder stops
-        // trusting a reading — so a read still running past it cannot produce a
-        // value the thermal-emergency rule would act on. There is nothing left to wait for.
-        let result: Result<_, tokio::task::JoinError> =
-            match tokio::time::timeout(cache.cpu_temp_stale_after(), &mut handle).await {
-                Ok(joined) => joined,
-                Err(_) => {
-                    // Hold the handle so the next tick re-awaits THIS read instead
-                    // of stacking another one behind it.
-                    pending = Some(handle);
-                    consecutive_errors += 1;
-                    if consecutive_errors <= 3 {
-                        log::warn!(
-                            "hwmon poll read exceeded its freshness budget — readings will \
-                             age out until it returns"
-                        );
-                    } else if consecutive_errors == 4 {
-                        log::warn!(
-                            "hwmon poll read still overdue (suppressing until periodic \
-                             reminder)"
-                        );
-                    } else if consecutive_errors.is_multiple_of(60) {
-                        log::error!(
-                            "hwmon poll read wedged — {consecutive_errors} consecutive \
-                             ticks with no completed read; the sensor feed is frozen"
-                        );
-                    }
-                    continue;
+                if discovery.start(move || {
+                    crate::hwmon::discovery::discover_sensors_reporting_skips(&root, &vendor)
+                }) {
+                    discovery_wanted = false;
+                    announce_discovery |= std::mem::take(&mut rescan_requested);
                 }
-            };
-
-        match result {
-            Ok((Ok((fresh_descriptors, outcome)), fan_states, gpu_fan_states)) => {
-                consecutive_errors = 0;
-                if let Some((fresh, unreadable_dirs)) = fresh_descriptors {
-                    if !discovered_once || rescan_requested {
-                        log::info!("Sensor discovery: {} sensor(s) cached", fresh.len());
-                    }
-                    // [SAFETY] DEC-272 round 2. A pass that could not read a chip
-                    // yields a partial set; adopting it is fine (the readable
-                    // sensors still work), but that chip's absence is not proof
-                    // its sensors are GONE. Record which chips, not merely how
-                    // many — see `SensorDiscovery::skipped_device_ids`.
-                    // Resolve the unreadable directories against the PREVIOUS
-                    // descriptor set — the one still in `descriptors` — because
-                    // that is the only place the mapping from chip to sensor id
-                    // survives once the chip stops enumerating.
-                    let newly_protected: Vec<String> = if unreadable_dirs.is_empty() {
-                        Vec::new()
-                    } else {
-                        descriptors
-                            .iter()
-                            .filter(|d| {
-                                unreadable_dirs
-                                    .iter()
-                                    .any(|dir| std::path::Path::new(&d.input_path).starts_with(dir))
-                            })
-                            .map(|d| d.id.clone())
-                            .collect()
-                    };
-                    if !newly_protected.is_empty() && protected_ids != newly_protected {
-                        log::warn!(
-                            "Sensor discovery could not read {} chip(s) — {} cached reading(s) \
-                             are exempt from vanished-sensor eviction until a pass reads them \
-                             again: {}",
-                            unreadable_dirs.len(),
-                            newly_protected.len(),
-                            newly_protected.join(", ")
-                        );
-                    }
-                    protected_ids = newly_protected;
-                    descriptors = Arc::new(fresh);
-                    discovered_once = true;
-                }
-
-                let SensorReadOutcome {
-                    mut readings,
-                    mut failures,
-                } = outcome;
-
-                // 294-c: a CPU reading that is individually plausible but absurd
-                // beside the board is reclassified as a read FAILURE here, before
-                // the tracker runs, so it takes the DEC-193 path — quarantined,
-                // logged once, surfaced as `unavailable_sensors[]`, and recovered
-                // by itself when the channel reads sanely again.
-                //
-                // Doing it HERE and not in `read_temp` is forced by the shape of
-                // the test: `read_temp` sees one descriptor and cannot compare a
-                // CPU channel against the board. Doing it as a *failure* and not
-                // as a silent ladder-side filter is deliberate — a rejected
-                // sensor the user cannot see is the bogus-low fault wearing a
-                // different hat.
-                let implausible =
-                    crate::hwmon::plausibility::implausibly_low_cpu_readings(&readings);
-                if !implausible.is_empty() {
-                    let rejected: std::collections::HashSet<String> =
-                        implausible.iter().map(|f| f.id.clone()).collect();
-                    readings.retain(|r| !rejected.contains(&r.id));
-                    failures.extend(implausible);
-                }
-
-                // DEC-193: advance the failure tracker against the active
-                // descriptor set. It quarantines a still-present-but-unreadable
-                // sensor after one re-discovery probe (logged once), recovers it
-                // on the next good read (logged once), and forgets a genuinely
-                // unbound descriptor — replacing the old per-tick streak loop and
-                // its 1-Hz `Failed to read sensor` spam.
-                for event in failure_tracker.record_tick(&descriptors, &failures, Instant::now()) {
-                    match event {
-                        TrackerEvent::Quarantined { id, reason } => log::warn!(
-                            "Sensor {id} unreadable ({reason}); suppressing further \
-                             read-failure logs until it recovers"
-                        ),
-                        TrackerEvent::Recovered { id } => {
-                            log::info!("Sensor {id} is readable again")
-                        }
-                    }
-                }
-
-                let cached: Vec<CachedSensorReading> = readings.iter().map(to_cached).collect();
-                let count = cached.len();
-                // Record to history ring buffer before cache update
-                for r in &readings {
-                    history.record(&r.id, r.value_c);
-                }
-                // Derive the AIO summary before `cached` is moved into the
-                // cache (DEC-156): keeps `subsystem_timestamps.aio` fresh and
-                // surfaces coolant temp on /status + /poll when a cooler exists.
-                let aio_state = derive_aio_state(&cached, Instant::now());
-                // DEC-272: the live sensor set for this tick, built BEFORE `cached`
-                // moves into the cache. Union of the descriptor set and the ids
-                // actually read — NVML temps (DEC-204) carry no descriptor, so
-                // descriptors alone would evict every NVIDIA sensor every tick.
-                let mut live: std::collections::HashSet<String> = descriptors
-                    .iter()
-                    .map(|d| d.id.clone())
-                    .chain(cached.iter().map(|r| r.id.clone()))
-                    .collect();
-                cache.update_sensors(cached);
-                // Sync the quarantine set into the cache: evicts any stale
-                // reading for an unavailable sensor and surfaces it on
-                // /status + /poll (display-only). Cheap no-op when none.
-                cache.update_unavailable_sensors(failure_tracker.unavailable());
-                // DEC-272 (01-c): evict readings whose sensor has VANISHED. The
-                // quarantine above covers present-but-unreadable; this covers the
-                // descriptor that is simply gone, which the tracker forgets and so
-                // never reports — leaving its reading cached forever and keeping
-                // `CpuReading::Absent` unreachable.
-                //
-                // [SAFETY] DEC-272 round 2 — evict on absence, EXCEPT for chips the
-                // last pass could not read.
-                //
-                // `discover_sensors` skips a chip whose own metadata will not read,
-                // so a transient sysfs failure returns Ok with that chip's sensors
-                // missing. Evicting on that evidence took a live CPU sensor to
-                // `CpuReading::Absent`, and `Absent` is deliberately excluded from
-                // DEC-269's stale-hold (`safety_tick.rs`) — so a latched thermal
-                // emergency fell from a forced 100% to NO_SENSOR_SAFE_PCT (40%) and
-                // back on rediscovery: the 100/40/100 flap DEC-269 removed.
-                //
-                // Protection is per-chip rather than a global suspension. A global
-                // one is worse than it looks: a skipped chip contributes no
-                // descriptors, so it can never produce a read failure, never reaches
-                // `failure_tracker.wants_rediscovery()`, and — unless it held the
-                // only CpuTemp — never re-triggers a pass at all. Eviction would
-                // then stay off until `/hwmon/rescan` or a restart, silently
-                // re-opening row 01-c for every OTHER chip too.
-                //
-                // A genuinely REMOVED chip leaves no directory, is never listed as
-                // unreadable, and still evicts on the very next pass.
-                live.extend(protected_ids.iter().cloned());
-                cache.retain_sensors(&live);
-                if let Some(aio) = aio_state {
-                    cache.update_aio(aio);
-                }
-
-                // Update hwmon fan state in cache
-                if !fan_states.is_empty() {
-                    let fan_count = fan_states.len();
-                    cache.update_hwmon_fans(fan_states);
-                    log::debug!("hwmon poll: {count} sensors, {fan_count} fans updated");
-                } else {
-                    log::debug!("hwmon poll: {count} sensors updated");
-                }
-                // OFS-m: drop fan entries nothing has refreshed. Deliberately
-                // OUTSIDE the `is_empty` guard above — a tick where *every*
-                // header went unreadable produces an empty batch, and that is
-                // precisely the case that used to leave the whole map frozen and
-                // ageing forever.
-                cache.retain_fresh_hwmon_fans(
-                    interval.saturating_mul(crate::constants::HWMON_FAN_STALE_INTERVALS),
-                );
-
-                // Update GPU fan state in cache
-                if !gpu_fan_states.is_empty() {
-                    let gpu_count = gpu_fan_states.len();
-                    cache.update_gpu_fans(gpu_fan_states);
-                    log::debug!("gpu poll: {gpu_count} GPU fans updated");
-                }
-            }
-            Ok((Err(e), _, _)) => {
-                consecutive_errors += 1;
-                if consecutive_errors <= 3 {
-                    log::warn!("hwmon poll error: {e}");
-                } else if consecutive_errors == 4 {
-                    log::warn!("hwmon poll error (suppressing until periodic reminder): {e}");
-                } else if consecutive_errors.is_multiple_of(60) {
-                    log::warn!(
-                        "hwmon poll error (persistent — {consecutive_errors} consecutive failures): {e}"
-                    );
-                }
-            }
-            Err(e) => {
-                log::error!("hwmon poll task panicked: {e}");
             }
         }
+
+        // Every pass on each tick, and one whose sensors a discovery has just
+        // changed at once. Nothing to read before the first discovery is back.
+        if !feed.discovered_once {
+            continue;
+        }
+        if (ticked || feed.set(SensorGroup::Cpu).reread) && cpu.pending.is_none() {
+            let sensors = feed.take_for_pass(SensorGroup::Cpu);
+            cpu.start(move || read_as_one_moment(sensors));
+        }
+        if (ticked || feed.set(SensorGroup::Coolant).reread) && coolant.pending.is_none() {
+            let sensors = feed.take_for_pass(SensorGroup::Coolant);
+            coolant.start(move || read_as_one_moment(sensors));
+        }
+        if (ticked || feed.set(SensorGroup::Other).reread) && other.pending.is_none() {
+            let sensors = feed.take_for_pass(SensorGroup::Other);
+            let (headers, gpus) = (headers.clone(), gpus.snapshot());
+            other.start(move || read_other_pass(sensors, &headers, &gpus));
+        }
+    }
+}
+
+/// Log a failed sensor discovery: three times, then once a minute.
+fn note_discovery_error(errors: &mut u32, e: &crate::error::HwmonError) {
+    *errors += 1;
+    if *errors <= 3 {
+        log::warn!("hwmon sensor discovery failed: {e}");
+    } else if *errors == 4 {
+        log::warn!("hwmon sensor discovery failed (suppressing until periodic reminder): {e}");
+    } else if errors.is_multiple_of(60) {
+        log::warn!(
+            "hwmon sensor discovery failed (persistent — {errors} consecutive failures): {e}"
+        );
     }
 }
 
@@ -570,11 +795,11 @@ const MONITOR_FAN_PASS_OVERDUE: Duration = Duration::from_secs(5);
 /// Read the speed of every monitor-only fan — an hwmon `fanN_input` with no
 /// `pwmN` — for display (DEC-514).
 ///
-/// [SAFETY] A loop of its own, not another leg of [`hwmon_poll_loop`]. That
-/// loop's blocking read carries the CPU temperatures the thermal emergency
-/// acts on, and these tachometers sit behind firmware calls (`hp_wmi_sensors`)
-/// and USB transfers (`corsairpsu`): one that hangs must cost these readings
-/// and no others. Nothing on a control or safety path reads the result.
+/// [SAFETY] A loop of its own, not another pass of [`hwmon_poll_loop`]. That
+/// loop reads the temperatures and headers fan control uses, and these
+/// tachometers sit behind firmware calls (`hp_wmi_sensors`) and USB transfers
+/// (`corsairpsu`): one that hangs must cost these readings and no others.
+/// Nothing on a control or safety path reads the result.
 ///
 /// Discovery runs at start, on `POST /hwmon/rescan`, and once when a fan's file
 /// has gone. The fans it finds are published before any is read. At most one
@@ -857,7 +1082,6 @@ fn read_nouveau_fan_states(gpus: &[NouveauGpuInfo]) -> Vec<AmdGpuFanState> {
 /// *intended* speed per `nvml.h`, not a measurement). Returns empty
 /// vecs when NVML is disabled/absent. Runs on the blocking poll thread.
 fn read_nvml_states(backend: &dyn NvmlBackend) -> (Vec<SensorReading>, Vec<AmdGpuFanState>) {
-    let now_sys = std::time::SystemTime::now();
     let now = Instant::now();
     let mut sensors = Vec::new();
     let mut fans = Vec::new();
@@ -868,7 +1092,7 @@ fn read_nvml_states(backend: &dyn NvmlBackend) -> (Vec<SensorReading>, Vec<AmdGp
                 kind: SensorKind::GpuTemp,
                 label: "GPU".to_string(),
                 value_c: temp_c,
-                timestamp: now_sys,
+                read_at: now,
                 source: crate::hwmon::types::SensorSource::NvidiaGpu,
                 chip_name: "nvml".to_string(),
                 temp_type: None,
@@ -2371,10 +2595,23 @@ mod tests {
         spawn_poll_loop_full(root, no_dmi(), gpus)
     }
 
+    fn spawn_poll_loop_every(root: std::path::PathBuf, interval: Duration) -> PollHarness {
+        spawn_poll_loop_at(root, no_dmi(), Default::default(), interval)
+    }
+
     fn spawn_poll_loop_full(
         root: std::path::PathBuf,
         dmi_root: std::path::PathBuf,
         gpus: Arc<GpuInventory>,
+    ) -> PollHarness {
+        spawn_poll_loop_at(root, dmi_root, gpus, Duration::from_secs(1))
+    }
+
+    fn spawn_poll_loop_at(
+        root: std::path::PathBuf,
+        dmi_root: std::path::PathBuf,
+        gpus: Arc<GpuInventory>,
+        interval: Duration,
     ) -> PollHarness {
         let cache = Arc::new(StateCache::new());
         let rescan = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2389,7 +2626,7 @@ mod tests {
                 gpus,
                 &root,
                 &dmi_root,
-                Duration::from_secs(1),
+                interval,
                 rescan2,
                 shutdown_rx,
             )
@@ -2522,14 +2759,12 @@ mod tests {
     ///
     /// Real time, NOT `start_paused`: tokio will not auto-advance virtual time
     /// while a blocking task is outstanding, which is precisely the state under
-    /// test — a paused-time version of this test hangs instead of failing. Both
-    /// halves share one test because the freshness budget floors at 5 s
-    /// (`cpu_temp_stale_after`: interval floored at 1 s, x5), so each wedge costs
-    /// real seconds and a second test would double that for no new coverage.
+    /// test — a paused-time version of this test hangs instead of failing.
     #[tokio::test]
     async fn a_wedged_read_is_bounded_and_never_re_spawned() {
         let tmp = tempfile::tempdir().unwrap();
         write_k10temp(tmp.path(), 55.0);
+        write_nvme(tmp.path());
 
         let entered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2539,10 +2774,8 @@ mod tests {
         });
         let h = spawn_poll_loop_with_nvml(tmp.path().to_path_buf(), nvml);
 
-        // Tick 1 fires at t=0 and wedges. Its budget elapses at t=5s, the next
-        // tick lands at t=6s (1 s interval, `Skip`). Asserting at t=7.5s means an
-        // unbounded loop has had two clear opportunities to spawn another read.
-        tokio::time::sleep(Duration::from_millis(7500)).await;
+        // Several ticks, each a clear opportunity to spawn another read.
+        tokio::time::sleep(Duration::from_millis(3500)).await;
         assert_eq!(
             entered.load(std::sync::atomic::Ordering::SeqCst),
             1,
@@ -2550,8 +2783,8 @@ mod tests {
              spawn permanently leaks a blocking-pool thread"
         );
         assert!(
-            sensor_by_label(&h.cache, "Tctl").is_none(),
-            "precondition: nothing can land while the only read is wedged"
+            sensor_by_label(&h.cache, "Composite").is_none(),
+            "precondition: nothing the wedged pass reads can land"
         );
 
         // The other half: releasing it must let the abandoned read complete and
@@ -2560,7 +2793,9 @@ mod tests {
         let mut resumed = false;
         for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(250)).await;
-            if sensor_by_label(&h.cache, "Tctl").is_some() {
+            if sensor_by_label(&h.cache, "Composite").is_some()
+                && entered.load(std::sync::atomic::Ordering::SeqCst) > 1
+            {
                 resumed = true;
                 break;
             }
@@ -2573,23 +2808,12 @@ mod tests {
         stop(h).await;
     }
 
-    /// [SAFETY] DEC-272 round 2 — the BOUND itself, which nothing pinned.
+    /// [SAFETY] DEC-272 round 2 — a wedged read must not hold up shutdown.
     ///
-    /// `a_wedged_read_is_bounded_and_never_re_spawned` above pins the
-    /// single-flight half, but it passes with the `tokio::time::timeout` deleted
-    /// entirely (measured: replace it with a plain `(&mut handle).await` and the
-    /// test is still green). Its observations — `entered == 1`, no reading landing,
-    /// resumption after release — are all equally true of a loop that is simply
-    /// blocked on the join, so the freshness bound had no regression guard at all.
-    /// That is the failure mode the project rulebook names: a [SAFETY] mechanism whose test
-    /// measures its neighbour.
-    ///
-    /// The discriminator is LIVENESS. With the bound, the await returns after
-    /// `cpu_temp_stale_after()` (5 s floor), the loop `continue`s, re-enters its
-    /// `select!` and observes shutdown. Without it, the loop is parked inside the
-    /// join and cannot see shutdown until the read itself returns — so a wedged
-    /// sensor makes the daemon unstoppable, and systemd escalates to SIGKILL with
-    /// the hardware left wherever it was.
+    /// The single-flight test above passes just as well on a loop that is blocked
+    /// on the join, and such a loop cannot see a stop until the read itself
+    /// returns: the daemon becomes unstoppable, and systemd escalates to SIGKILL
+    /// with the hardware left wherever it was.
     ///
     /// The wedge self-releases at `WEDGE_SELF_RELEASE` (15 s) so a failure here is
     /// a slow red, never a hung CI job.
@@ -2615,18 +2839,588 @@ mod tests {
         );
         let _ = h.shutdown_tx.send(true);
 
-        // 9 s sits between the two outcomes: bounded exits at ~5 s (the budget),
-        // unbounded cannot exit before the wedge self-releases at 15 s.
-        let exited = tokio::time::timeout(Duration::from_secs(9), h.handle).await;
+        // The loop waits for no read, so it ends at once; one that did could not
+        // before the wedge self-releases at 15 s.
+        let exited = tokio::time::timeout(Duration::from_secs(2), h.handle).await;
         // Release regardless so the blocking thread is not still running when the
         // runtime is dropped — a failed assertion must not become a hung binary.
         release.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(
             exited.is_ok(),
             "the poll loop must observe shutdown while a blocking read is wedged; \
-             without the freshness bound it stays parked in the join and the daemon \
-             can only be stopped by SIGKILL"
+             parked in the join, the daemon can only be stopped by SIGKILL"
         );
+    }
+
+    /// A sysfs attribute whose read hangs: `open(2)` on a FIFO blocks until a
+    /// writer arrives. Anything still blocked on it is let go when this drops, so
+    /// a failed assertion cannot hang the test run.
+    struct Fifo {
+        planted: std::path::PathBuf,
+        /// A second link to it, which survives the attribute being replaced.
+        link: std::path::PathBuf,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Fifo {
+        /// Put one at `path`, over whatever is there.
+        fn plant(path: std::path::PathBuf) -> Self {
+            // Beside the tree, not in it, and on its filesystem: a hard link.
+            let dir = tempfile::tempdir().unwrap();
+            let link = dir.path().join("fifo");
+            let c = std::ffi::CString::new(link.to_str().unwrap()).unwrap();
+            // SAFETY: `c` is a valid NUL-terminated path for the call.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            let _ = fs::remove_file(&path);
+            fs::hard_link(&link, &path).unwrap();
+            Self {
+                planted: path,
+                link,
+                _dir: dir,
+            }
+        }
+
+        /// The attribute answers again: the read that hangs gets `value`, and
+        /// so does every later one.
+        fn answer(&self, value: &str) {
+            use std::io::Write;
+            fs::remove_file(&self.planted).unwrap();
+            fs::write(&self.planted, value).unwrap();
+            let mut fifo = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.link)
+                .unwrap();
+            fifo.write_all(value.as_bytes()).unwrap();
+        }
+    }
+
+    impl Drop for Fifo {
+        fn drop(&mut self) {
+            let _ = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.link);
+        }
+    }
+
+    // ── `SNS-a`: the CPU temperatures wait for no other read ──
+
+    /// Run the REAL profile engine beside the poll loop, with a CPU at 85 °C —
+    /// hot, and under the trip point — then take it past, and require the
+    /// emergency within seconds. The wedge has hung some other read by then.
+    async fn emergency_latches_despite(h: PollHarness, root: &std::path::Path, _wedge: Fifo) {
+        use crate::profile_engine::profile_engine_loop;
+        let (stop_engine, engine_stop) = watch::channel(false);
+        let engine = tokio::spawn(profile_engine_loop(
+            h.cache.clone(),
+            Arc::new(parking_lot::Mutex::new(None)),
+            Arc::new(parking_lot::RwLock::new(None)),
+            None,
+            Default::default(),
+            Arc::new(parking_lot::Mutex::new(
+                crate::safety::ThermalSafetyRule::new(),
+            )),
+            Arc::new(parking_lot::Mutex::new(
+                crate::control_override::OverrideTable::new(),
+            )),
+            Arc::new(parking_lot::RwLock::new(Arc::new(Default::default()))),
+            engine_stop,
+        ));
+        let state = || h.cache.read_with(|s| s.thermal_override_state.clone());
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(
+            state().as_deref(),
+            Some("normal"),
+            "precondition: 85 C is under the trip point"
+        );
+
+        write_k10temp(root, crate::constants::THERMAL_EMERGENCY_TRIGGER_C + 3.0);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while state().as_deref() != Some("emergency") && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let reached = state();
+        let _ = stop_engine.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(5), engine).await;
+        stop(h).await;
+        assert_eq!(
+            reached.as_deref(),
+            Some("emergency"),
+            "a hung read of something else kept the CPU temperature from the \
+             thermal emergency"
+        );
+    }
+
+    /// Hung from the daemon's start, so no pass over the drives ever returns.
+    #[tokio::test]
+    async fn a_hung_drive_does_not_blind_the_thermal_emergency() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_k10temp(tmp.path(), 85.0);
+        write_nvme(tmp.path());
+        let wedge = Fifo::plant(tmp.path().join("hwmon1/temp1_input"));
+        let h = spawn_poll_loop(tmp.path().to_path_buf());
+        emergency_latches_despite(h, tmp.path(), wedge).await;
+    }
+
+    #[tokio::test]
+    async fn a_hung_liquid_cooler_does_not_blind_the_thermal_emergency() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_k10temp(tmp.path(), 85.0);
+        write_kraken(tmp.path(), 33.0);
+        let wedge = Fifo::plant(tmp.path().join("hwmon2/temp1_input"));
+        let h = spawn_poll_loop(tmp.path().to_path_buf());
+        emergency_latches_despite(h, tmp.path(), wedge).await;
+    }
+
+    /// Discovery re-reads every chip's thresholds, which an NVMe drive answers
+    /// with a command of its own.
+    #[tokio::test]
+    async fn a_hung_discovery_does_not_blind_the_thermal_emergency() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_k10temp(tmp.path(), 85.0);
+        write_nvme(tmp.path());
+        let h = spawn_poll_loop(tmp.path().to_path_buf());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let wedge = Fifo::plant(tmp.path().join("hwmon1/temp1_max"));
+        h.rescan.store(true, std::sync::atomic::Ordering::SeqCst);
+        emergency_latches_despite(h, tmp.path(), wedge).await;
+    }
+
+    /// The mirror for the coolant emergency: its readings keep arriving while a
+    /// drive hangs.
+    #[tokio::test]
+    async fn a_hung_drive_does_not_stop_coolant_readings() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_k10temp(tmp.path(), 55.0);
+        write_kraken(tmp.path(), 33.0);
+        write_nvme(tmp.path());
+        let _wedge = Fifo::plant(tmp.path().join("hwmon1/temp1_input"));
+        let h = spawn_poll_loop(tmp.path().to_path_buf());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        write_kraken(tmp.path(), 61.0);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let coolant = h.cache.snapshot().aio.coolant_temp_c;
+        stop(h).await;
+        assert_eq!(coolant, Some(61.0));
+    }
+
+    /// `/status` must not call hwmon healthy on the strength of the passes that
+    /// still come back: its age is the stuck one's.
+    #[tokio::test]
+    async fn a_hung_drive_ages_the_hwmon_subsystem_while_cpu_readings_stay_fresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_k10temp(tmp.path(), 55.0);
+        write_nvme(tmp.path());
+        let h = spawn_poll_loop(tmp.path().to_path_buf());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let hwmon_age = || {
+            h.cache
+                .read_with(|s| s.subsystem_timestamps.hwmon.map(|t| t.elapsed()))
+        };
+        assert!(
+            hwmon_age().is_some_and(|age| age < Duration::from_secs(1)),
+            "precondition: every pass has come back"
+        );
+
+        let _wedge = Fifo::plant(tmp.path().join("hwmon1/temp1_input"));
+        tokio::time::sleep(Duration::from_millis(3000)).await;
+        let (hwmon, cpu) = (
+            hwmon_age().unwrap(),
+            sensor_by_label(&h.cache, "Tctl")
+                .unwrap()
+                .updated_at
+                .elapsed(),
+        );
+        stop(h).await;
+        assert!(
+            cpu < Duration::from_millis(1500),
+            "the CPU is read: {cpu:?}"
+        );
+        assert!(
+            hwmon > Duration::from_secs(2),
+            "but hwmon is not: {hwmon:?}"
+        );
+    }
+
+    /// The same for a discovery, which is not due every tick: one that is stuck
+    /// past the freshness budget ages hwmon, and hwmon recovers when it returns.
+    #[tokio::test]
+    async fn a_hung_discovery_ages_the_hwmon_subsystem_until_it_returns() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_k10temp(tmp.path(), 55.0);
+        write_nvme(tmp.path());
+        let h = spawn_poll_loop(tmp.path().to_path_buf());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let wedge = Fifo::plant(tmp.path().join("hwmon1/temp1_crit"));
+        h.rescan.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let age = || {
+            h.cache
+                .read_with(|s| s.subsystem_timestamps.hwmon.map(|t| t.elapsed()))
+                .unwrap_or_default()
+        };
+        let budget = h.cache.cpu_temp_stale_after();
+        let deadline = Instant::now() + budget + Duration::from_secs(4);
+        while age() <= budget && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let stuck = age();
+        wedge.answer("84850\n");
+        wait_for("hwmon to recover", || age() < Duration::from_secs(1)).await;
+        stop(h).await;
+        assert!(stuck > budget, "hwmon read as {stuck:?} old");
+    }
+
+    /// A rescan asked for while a discovery hangs gets one of its own: the one
+    /// that hangs listed the chips before the new one was there.
+    #[tokio::test]
+    async fn a_rescan_during_a_hung_discovery_is_not_lost() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_k10temp(tmp.path(), 55.0);
+        write_nvme(tmp.path());
+        let h = spawn_poll_loop(tmp.path().to_path_buf());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let wedge = Fifo::plant(tmp.path().join("hwmon1/temp1_max"));
+        h.rescan.store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+
+        write_board_temp(tmp.path(), 40.0);
+        h.rescan.store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(
+            !h.rescan.load(std::sync::atomic::Ordering::SeqCst)
+                && sensor_by_label(&h.cache, "SYSTIN").is_none(),
+            "precondition: the request was taken while the discovery still hung"
+        );
+        wedge.answer("81850\n");
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let found = sensor_by_label(&h.cache, "SYSTIN").is_some();
+        stop(h).await;
+        assert!(found, "the second rescan never ran");
+    }
+
+    /// A sensor that moves to another hwmon number while a discovery hangs is
+    /// quarantined before that discovery is back, and stops asking for one. The
+    /// one it asked for must still run, or it is never found again.
+    #[tokio::test]
+    async fn a_sensor_that_moves_during_a_hung_discovery_is_found_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_k10temp(tmp.path(), 55.0);
+        write_nvme(tmp.path());
+        write_board_temp(tmp.path(), 40.0);
+        let h = spawn_poll_loop_every(tmp.path().to_path_buf(), Duration::from_millis(50));
+        wait_for("the board", || {
+            sensor_by_label(&h.cache, "SYSTIN").is_some()
+        })
+        .await;
+        let wedge = Fifo::plant(tmp.path().join("hwmon1/temp1_max"));
+        h.rescan.store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        fs::rename(tmp.path().join("hwmon7"), tmp.path().join("hwmon9")).unwrap();
+        wait_for("the quarantine", || {
+            !h.cache.unavailable_sensor_ids().is_empty()
+        })
+        .await;
+        wedge.answer("81850\n");
+        wait_for("the moved sensor", || {
+            sensor_by_label(&h.cache, "SYSTIN").is_some()
+        })
+        .await;
+        stop(h).await;
+    }
+
+    // ── `SNS-b`: a reading is as old as its read ──
+
+    /// [SAFETY] One sensor reads hot at once; the next, on the same chip model,
+    /// hangs and then answers a cool value. Both must be as old as the pass:
+    /// stamped when it came back, the hot one would pass for current, and stamped
+    /// each on its own, the cool one would be the only current one and release
+    /// the emergency.
+    async fn both_readings_are_as_old_as_the_pass(chip: &str, hot_c: i64, cool_c: i64) {
+        let tmp = tempfile::tempdir().unwrap();
+        for (dir, label) in [("hwmon2", "Tctl"), ("hwmon3", "Tccd1")] {
+            let d = tmp.path().join(dir);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("name"), format!("{chip}\n")).unwrap();
+            fs::write(d.join("temp1_label"), format!("{label}\n")).unwrap();
+            fs::write(d.join("temp1_input"), format!("{}\n", hot_c * 1000)).unwrap();
+        }
+        let wedge = Fifo::plant(tmp.path().join("hwmon3/temp1_input"));
+        let h = spawn_poll_loop_every(tmp.path().to_path_buf(), Duration::from_secs(30));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(
+            sensor_by_label(&h.cache, "Tctl").is_none(),
+            "precondition: the pass is still out"
+        );
+        let answered = Instant::now();
+        wedge.answer(&format!("{}\n", cool_c * 1000));
+        wait_for("the pass", || sensor_by_label(&h.cache, "Tccd1").is_some()).await;
+        let (hot, cool) = (
+            sensor_by_label(&h.cache, "Tctl").unwrap(),
+            sensor_by_label(&h.cache, "Tccd1").unwrap(),
+        );
+        stop(h).await;
+        assert_eq!((hot.value_c, cool.value_c), (hot_c as f64, cool_c as f64));
+        assert_eq!(hot.updated_at, cool.updated_at);
+        assert!(
+            answered - hot.updated_at >= Duration::from_secs(1),
+            "stamped {:?} before the slow read answered",
+            answered.saturating_duration_since(hot.updated_at)
+        );
+    }
+
+    #[tokio::test]
+    async fn every_cpu_reading_of_a_pass_is_as_old_as_its_start() {
+        both_readings_are_as_old_as_the_pass("k10temp", 106, 61).await;
+    }
+
+    #[tokio::test]
+    async fn every_coolant_reading_of_a_pass_is_as_old_as_its_start() {
+        both_readings_are_as_old_as_the_pass("z53", 62, 33).await;
+    }
+
+    /// Nothing reduces the other temperatures to one, so each has its own age,
+    /// taken before its own read.
+    #[tokio::test]
+    async fn a_board_reading_is_as_old_as_its_own_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_k10temp(tmp.path(), 55.0);
+        write_board_temp(tmp.path(), 40.0);
+        write_unreadable_chip(tmp.path(), "hwmon8", "nvme");
+        write_unreadable_chip(tmp.path(), "hwmon9", "acpitz");
+        fs::write(tmp.path().join("hwmon9/temp1_input"), "30000\n").unwrap();
+        let wedge = Fifo::plant(tmp.path().join("hwmon8/temp1_input"));
+        let h = spawn_poll_loop_every(tmp.path().to_path_buf(), Duration::from_secs(30));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let answered = Instant::now();
+        wedge.answer("38000\n");
+        let by_chip = |chip: &str| {
+            let snap = h.cache.sensors_snapshot();
+            snap.values().find(|s| s.chip_name == chip).cloned()
+        };
+        wait_for("the pass", || by_chip("acpitz").is_some()).await;
+        let stamps = ["nct6776", "nvme", "acpitz"].map(|c| by_chip(c).unwrap().updated_at);
+        stop(h).await;
+        let second = Duration::from_secs(1);
+        assert!(answered - stamps[0] >= second, "read before the slow one");
+        assert!(answered - stamps[1] >= second, "the slow one itself");
+        assert!(stamps[2] >= answered, "read after it");
+    }
+
+    // ── Splitting one pass: what used to rely on everything arriving together ──
+
+    fn descriptor(label: &str, kind: SensorKind) -> SensorDescriptor {
+        SensorDescriptor {
+            id: format!("hwmon:test:{label}"),
+            kind,
+            label: label.to_string(),
+            source: crate::hwmon::types::SensorSource::Hwmon,
+            input_path: format!("/sys/class/hwmon/hwmon0/{label}"),
+            chip_name: "test".into(),
+            temp_type: None,
+            thresholds: None,
+        }
+    }
+
+    fn feed_of(descriptors: &[SensorDescriptor]) -> SensorFeed {
+        let history = Arc::new(crate::health::history::HistoryRing::new(16));
+        let mut feed = SensorFeed::new(Arc::new(StateCache::new()), history);
+        feed.adopt(discovered(descriptors), false);
+        feed
+    }
+
+    fn discovered(descriptors: &[SensorDescriptor]) -> crate::hwmon::discovery::SensorDiscovery {
+        crate::hwmon::discovery::SensorDiscovery {
+            descriptors: descriptors.to_vec(),
+            unreadable_dirs: Vec::new(),
+        }
+    }
+
+    /// A pass over `group`'s present set in which every sensor read `value_c`.
+    fn pass_reading(feed: &mut SensorFeed, group: SensorGroup, value_c: f64) -> SensorPass {
+        let descriptors = feed.take_for_pass(group);
+        let readings = descriptors
+            .iter()
+            .map(|d| SensorReading {
+                id: d.id.clone(),
+                kind: d.kind,
+                label: d.label.clone(),
+                value_c,
+                read_at: Instant::now(),
+                source: d.source,
+                chip_name: d.chip_name.clone(),
+                temp_type: None,
+                thresholds: None,
+            })
+            .collect();
+        SensorPass {
+            descriptors,
+            outcome: SensorReadOutcome {
+                readings,
+                failures: Vec::new(),
+            },
+        }
+    }
+
+    /// A pass over `group`'s present set in which every sensor failed.
+    fn failing_pass(feed: &mut SensorFeed, group: SensorGroup) -> SensorPass {
+        let mut pass = pass_reading(feed, group, 0.0);
+        pass.outcome.failures = pass
+            .outcome
+            .readings
+            .drain(..)
+            .map(|r| crate::hwmon::SensorReadFailure {
+                id: r.id,
+                label: r.label,
+                reason: "down".into(),
+            })
+            .collect();
+        pass
+    }
+
+    fn other_pass(sensors: SensorPass) -> OtherPass {
+        OtherPass {
+            sensors,
+            nvml_temps: Vec::new(),
+            fans: Vec::new(),
+            gpu_fans: Vec::new(),
+        }
+    }
+
+    /// 294-c across two passes. A CPU channel stuck at 0 °C can be read before
+    /// any board temperature is there to judge it by, and for as long as the
+    /// board's read hangs: it is not believed meanwhile, and is quarantined like
+    /// any sensor that will not read. Once the board is read, that decides.
+    #[test]
+    fn a_near_freezing_cpu_reading_is_not_believed_before_the_board_is_read() {
+        let mut feed = feed_of(&[
+            descriptor("cpu", SensorKind::CpuTemp),
+            descriptor("board", SensorKind::MbTemp),
+        ]);
+        let read_cpu = |feed: &mut SensorFeed, value_c: f64| {
+            let pass = pass_reading(feed, SensorGroup::Cpu, value_c);
+            feed.publish(SensorGroup::Cpu, pass, Vec::new());
+            sensor_by_label(&feed.cache, "cpu").map(|s| s.value_c)
+        };
+        assert_eq!(read_cpu(&mut feed, 50.0), Some(50.0), "a sane one is");
+        for _ in 0..=crate::constants::SENSOR_READ_FAIL_REDISCOVER_STREAK {
+            read_cpu(&mut feed, 0.0);
+        }
+        assert!(sensor_by_label(&feed.cache, "cpu").is_none());
+        assert_eq!(feed.cache.unavailable_sensor_ids(), ["hwmon:test:cpu"]);
+
+        let board = pass_reading(&mut feed, SensorGroup::Other, 45.0);
+        feed.publish_other(other_pass(board), Duration::from_secs(5));
+        assert_eq!(read_cpu(&mut feed, 0.0), None, "the board contradicts it");
+        let board = pass_reading(&mut feed, SensorGroup::Other, 9.0);
+        feed.publish_other(other_pass(board), Duration::from_secs(5));
+        assert_eq!(read_cpu(&mut feed, 8.0), Some(8.0), "a cold machine is");
+    }
+
+    /// With no board sensor there is nothing to wait for: 294-c fails open.
+    #[test]
+    fn a_near_freezing_cpu_reading_is_believed_on_a_machine_with_no_board_sensor() {
+        let mut feed = feed_of(&[
+            descriptor("cpu", SensorKind::CpuTemp),
+            descriptor("drive", SensorKind::DiskTemp),
+        ]);
+        let pass = pass_reading(&mut feed, SensorGroup::Cpu, 8.0);
+        feed.publish(SensorGroup::Cpu, pass, Vec::new());
+        assert!(sensor_by_label(&feed.cache, "cpu").is_some());
+    }
+
+    /// DEC-193: a failing sensor earns ONE re-discovery, however many ticks go
+    /// by before its group's next pass is back.
+    #[test]
+    fn a_failing_sensor_asks_for_one_discovery_while_its_pass_is_out() {
+        let mut feed = feed_of(&[descriptor("wifi", SensorKind::MbTemp)]);
+        for _ in 0..crate::constants::SENSOR_READ_FAIL_REDISCOVER_STREAK {
+            assert!(feed.take_rediscovery_ids().is_empty(), "not yet");
+            let pass = failing_pass(&mut feed, SensorGroup::Other);
+            feed.publish_other(other_pass(pass), Duration::from_secs(5));
+        }
+        assert_eq!(feed.take_rediscovery_ids(), ["hwmon:test:wifi"]);
+        assert!(feed.take_rediscovery_ids().is_empty(), "asked already");
+    }
+
+    /// [SAFETY] DEC-272: a read still out is never started again, whichever pass
+    /// it is; each start would strand another thread.
+    #[tokio::test]
+    async fn a_pass_still_out_is_not_started_again() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let mut pass = Pass::new("test");
+        assert!(pass.start(move || {
+            // Bounded, so a failed assertion cannot hang the run.
+            let _ = held.recv_timeout(WEDGE_SELF_RELEASE);
+            1
+        }));
+        assert!(!pass.start(|| 2), "the first is still out");
+        release.send(()).unwrap();
+        assert_eq!(pass.finished().await, Some(1));
+        assert!(pass.start(|| 3), "and once it is back, the next may run");
+        assert_eq!(pass.finished().await, Some(3));
+    }
+
+    /// A pass still out when a discovery drops a sensor, or finds it is another
+    /// kind, must not put it back.
+    #[test]
+    fn a_pass_the_discovery_overtook_publishes_only_what_still_exists() {
+        let (kept, gone, moved) = (
+            descriptor("kept", SensorKind::CpuTemp),
+            descriptor("gone", SensorKind::CpuTemp),
+            descriptor("moved", SensorKind::CpuTemp),
+        );
+        let mut feed = feed_of(&[kept.clone(), gone, moved.clone()]);
+        let late = pass_reading(&mut feed, SensorGroup::Cpu, 60.0);
+        let moved = SensorDescriptor {
+            kind: SensorKind::MbTemp,
+            ..moved
+        };
+        feed.adopt(discovered(&[kept, moved]), false);
+        assert!(
+            feed.set(SensorGroup::Cpu).reread && feed.set(SensorGroup::Other).reread,
+            "both groups changed, so both are read again at once"
+        );
+        feed.publish(SensorGroup::Cpu, late, Vec::new());
+        let snap = feed.cache.sensors_snapshot();
+        assert_eq!(
+            snap.values().map(|s| s.label.as_str()).collect::<Vec<_>>(),
+            ["kept"]
+        );
+    }
+
+    /// ...but a sensor whose chip that discovery merely could not read is still
+    /// there, and the late reading of it is a good one.
+    #[test]
+    fn a_pass_the_discovery_overtook_still_publishes_a_protected_sensor() {
+        let mut feed = feed_of(&[descriptor("cpu", SensorKind::CpuTemp)]);
+        let late = pass_reading(&mut feed, SensorGroup::Cpu, 60.0);
+        let mut unread = discovered(&[]);
+        unread.unreadable_dirs = vec!["/sys/class/hwmon/hwmon0".into()];
+        feed.adopt(unread, false);
+        feed.publish(SensorGroup::Cpu, late, Vec::new());
+        assert!(sensor_by_label(&feed.cache, "cpu").is_some());
+    }
+
+    /// Each group's failures are its own: a pass in which one group read well
+    /// neither clears nor hides another's quarantined sensor.
+    #[test]
+    fn one_groups_pass_leaves_anothers_quarantine_alone() {
+        let mut feed = feed_of(&[
+            descriptor("cpu", SensorKind::CpuTemp),
+            descriptor("wifi", SensorKind::MbTemp),
+        ]);
+        for _ in 0..=crate::constants::SENSOR_READ_FAIL_REDISCOVER_STREAK {
+            let pass = failing_pass(&mut feed, SensorGroup::Other);
+            feed.publish_other(other_pass(pass), Duration::from_secs(5));
+            let cpu = pass_reading(&mut feed, SensorGroup::Cpu, 50.0);
+            feed.publish(SensorGroup::Cpu, cpu, Vec::new());
+        }
+        let ids = feed.cache.unavailable_sensor_ids();
+        assert_eq!(ids, ["hwmon:test:wifi"]);
+        assert!(sensor_by_label(&feed.cache, "cpu").is_some());
     }
 
     /// `OFN-an`: each function's doc block opens with ITS OWN summary.
@@ -2696,11 +3490,10 @@ mod tests {
 
     /// [SAFETY] DEC-272 round 2 — the shutdown-first ORDERING, pinned deterministically.
     ///
-    /// `a_wedged_read_does_not_make_the_loop_unstoppable` pins the freshness
-    /// BOUND (measured: delete the timeout and it reds). It cannot pin `biased`,
-    /// because an unbiased `select!` still exits inside the 9 s window half the
-    /// time — deleting `biased` would red it on a coin flip, and a guard that
-    /// fails 50% of the time is one CI re-run away from being deleted as flaky.
+    /// `a_wedged_read_does_not_make_the_loop_unstoppable` cannot pin `biased`: an
+    /// unbiased `select!` still sees the stop within a tick or two nearly always,
+    /// and a guard that fails now and then is one CI re-run away from being
+    /// deleted as flaky.
     ///
     /// Making it behavioural instead would cost ~5 s per repetition for a
     /// property that is one token of source. So this asserts the token, in the
@@ -3619,7 +4412,7 @@ mod tests {
             kind: SensorKind::GpuTemp,
             label: "temp1".into(),
             value_c: 42.0,
-            timestamp: std::time::SystemTime::UNIX_EPOCH,
+            read_at: Instant::now(),
             source: crate::hwmon::types::SensorSource::NvidiaGpu,
             chip_name: "nouveau".into(),
             temp_type: None,
@@ -4062,15 +4855,6 @@ mod tests {
         h.handle.await.unwrap();
     }
 
-    /// Releases a read blocked opening a FIFO, a failed assertion included: the
-    /// runtime's drop waits for that read.
-    struct FifoRelease(std::path::PathBuf);
-    impl Drop for FifoRelease {
-        fn drop(&mut self) {
-            let _ = fs::OpenOptions::new().read(true).write(true).open(&self.0);
-        }
-    }
-
     /// [SAFETY] DEC-514: a monitor-only fan whose read never returns costs its
     /// own reading. The CPU temperature the thermal emergency acts on keeps
     /// arriving, and the hung loop still ends at once on shutdown.
@@ -4079,12 +4863,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_k10temp(tmp.path(), 55.0);
         write_fan_chip(tmp.path(), "hwmon5", "corsairpsu", &[("psu fan", "0")]);
-        let fifo = tmp.path().join("hwmon5/fan1_input");
-        fs::remove_file(&fifo).unwrap();
-        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
-        // SAFETY: `c` is a valid NUL-terminated path for the call.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        let _release = FifoRelease(fifo);
+        let _hung = Fifo::plant(tmp.path().join("hwmon5/fan1_input"));
 
         let sensors = spawn_poll_loop(tmp.path().to_path_buf());
         let fans = spawn_monitor_fan_loop(sensors.cache.clone(), tmp.path());

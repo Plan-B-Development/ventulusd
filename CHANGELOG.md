@@ -5,6 +5,19 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A drive, graphics card or liquid cooler that stops answering no longer hides the CPU temperature
+  from the thermal emergency.** The daemon read every sensor in turn and published none until the last
+  one answered, and an NVMe drive can hold a read for up to a minute. In that time a CPU passing its
+  limit did not bring the fans to 100 %. CPU temperatures are now read on their own, and so are coolant
+  temperatures. While something does not answer, `/status` still reports the `hwmon` subsystem as stale.
+- **A temperature is now as old as the moment it was read.** It used to count as new when the whole
+  round of reads finished, so after a slow read an old CPU temperature could start or end a thermal
+  emergency.
+- **A late round of reads no longer replaces a newer pump speed with an older one,** which could delay
+  the response to a stalled pump.
+
 ## [5.11.0] — 2027-01-01
 
 Pairs with `ventulus` >= v2.23.0; ventulus 6.6.0 is the matching GUI release.
