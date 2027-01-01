@@ -291,10 +291,11 @@ pub fn classify_header_role(
 ///
 /// [SAFETY] One entry: an `nct6687` hwmon device. The in-kernel `nct6683`
 /// registers an NCT6687D under that name, publishes no fan or pwm labels, and
-/// from Linux 7.5 makes the NCT6687D-R's headers writable on MSI boards; its
-/// documentation says "pwm1 and pwm2 control the CPU and pump fan headers"
-/// (`Documentation/hwmon/nct6683.rst`, hwmon-next "hwmon: (nct6683) Add fan
-/// control support for MSI boards with NCT6687D-R", read 2026-11-27). It binds
+/// from Linux 7.5 makes the headers writable on MSI boards; for the NCT6687D-R
+/// its documentation says "pwm1 and pwm2 control the CPU and pump fan headers"
+/// (`Documentation/hwmon/nct6683.rst`, commit 119efcb9, read on mainline
+/// 2027-01-01). For the plain NCT6687D (commit a9a8d1de) it says only that pwm1
+/// to pwm8 follow fan1 to fan8, through the registers nct6687d uses. It binds
 /// an NCT6687D only for MSI customer ids unless forced, and the out-of-tree
 /// nct6687d, the other driver that names a device `nct6687`, labels the same
 /// two channels "CPU Fan" and "Pump Fan" in both of its register maps, so an

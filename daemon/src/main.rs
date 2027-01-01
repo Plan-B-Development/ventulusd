@@ -1993,6 +1993,12 @@ fn hand_back_hwmon(
                 HandBackOutcome::Restored => {
                     log::info!("hwmon {} handed back to its recorded mode", header.id)
                 }
+                HandBackOutcome::CurveStartUnconfirmed => log::warn!(
+                    "hwmon {}: handed back to the firmware's own curve, but the curve's \
+                     starting speed could not be restored; a restart of the machine lets \
+                     the BIOS set it again",
+                    header.id
+                ),
                 HandBackOutcome::FullSpeed => log::warn!(
                     "hwmon {}: its recorded mode could not be given back, so it was left \
                      at FULL SPEED",

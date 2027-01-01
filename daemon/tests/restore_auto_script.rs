@@ -194,6 +194,40 @@ fn the_record_is_replayed_and_nothing_else_is_touched() {
     );
 }
 
+/// [SAFETY] DEC-516: the starting duty of the firmware curve comes back with
+/// automatic mode, and only then. `h2` refuses automatic mode (it reads back as
+/// manual), so its curve-start line must not be written: in manual mode that
+/// register is the live duty. A line naming another file is never acted on.
+#[test]
+fn a_curve_start_is_restored_only_under_automatic_mode() {
+    let t = Tree::new();
+    let start = |n: u8| {
+        let p = t.hwmon.join(format!("pwm{n}_auto_start"));
+        std::fs::write(&p, "150\n").unwrap();
+        p
+    };
+    let (en1, pwm1) = t.header(1);
+    let (en2, pwm2) = t.header(2);
+    let (en3, pwm3) = t.header(3);
+    let (s1, s2, s3) = (start(1), start(2), start(3));
+    t.record(&[
+        line(&en1, &pwm1, "mode", "2"),
+        line(&s1, &pwm1, "curve-start", "70"),
+        line(&en2, &pwm2, "mode", "2"),
+        line(&s2, &pwm2, "curve-start", "70"),
+        line(&en3, &pwm3, "mode", "2"),
+        line(&s1, &pwm3, "curve-start", "33"),
+        line(&s3, &pwm3, "curve-start", "999"),
+    ]);
+
+    let out = t.run_script_reading(&[(&en2, "1")]);
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!((read(&en1), read(&s1)), ("2".into(), "70".into()));
+    assert_eq!(read(&s2), "150", "never written outside automatic mode");
+    assert_eq!(read(&s3), "150", "an impossible duty is not written");
+}
+
 /// [SAFETY] DEC-398 (`TS-ab`): a `write-only` line is confirmed by the write
 /// alone. The switch here refuses every read, as `dell_smm`'s `0200`
 /// `pwm1_enable` does. Confirmed by reading it back instead, the refused read

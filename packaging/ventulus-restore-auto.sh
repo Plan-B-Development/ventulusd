@@ -30,6 +30,11 @@
 # The hand-back rules below restate daemon/src/hwmon/handback.rs, which is the
 # canonical copy; daemon/tests/restore_auto_script.rs holds the two together.
 #
+# DEC-516: on an it87 chip whose manual duty and firmware curve share a register,
+# a header's "mode 2" line is followed by a "curve-start" line naming its
+# pwmN_auto_start. It is written only while that header reads automatic (2): in
+# manual mode the same register is the live duty.
+#
 # DEC-414 (TS-aa): a second record, gpu-handback, in the same line format. The
 # legacy (pre-RDNA3) GPU verify is the one path that puts an amdgpu fan in
 # manual mode (pwm1_enable=1), and amdgpu is outside the hwmon ledger by design,
@@ -160,8 +165,19 @@ for record in "${records[@]}"; do
         # checked before anything is written to the path it names: both paths
         # under the sysfs root, the enable file belonging to that very pwm file.
         case "$pwm" in "$sysfs_root"/*) ;; *) continue ;; esac
-        [ "$enable" = "${pwm}_enable" ] || continue
         [[ "$pwm" =~ /pwm[0-9]+$ ]] || continue
+        if [ "$kind" = curve-start ]; then
+            # DEC-516: this line names pwmN_auto_start, not pwmN_enable.
+            [ "$enable" = "${pwm}_auto_start" ] && [ -e "$enable" ] || continue
+            [[ "$value" =~ ^[0-9]{1,3}$ ]] && [ "$value" -le 255 ] || continue
+            [ "$(read_value "${pwm}_enable")" = 2 ] || continue
+            if ! echo "$value" > "$enable" 2>/dev/null \
+                || [ "$(read_value "$enable")" != "$value" ]; then
+                echo "ventulus-restore-auto: could not restore $enable" >&2
+            fi
+            continue
+        fi
+        [ "$enable" = "${pwm}_enable" ] || continue
         case "$kind" in
             mode | write-only | manual)
                 # Anything but a small integer is unrecorded: fall back.

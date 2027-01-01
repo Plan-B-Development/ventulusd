@@ -223,9 +223,9 @@ const SUPERIO_ALLOWLIST: &[AllowlistEntry] = &[
     AllowlistEntry {
         module: "it87",
         vendor: SuperIoVendor::Ite,
-        risk_note: "Newer ITE chips (e.g. IT8686E/IT8688E/IT8696E) are supported only by the \
-                    out-of-tree it87 driver (frankcrawford/it87); mainline it87 will not bind \
-                    them. Never use force_id — it misroutes every register access.",
+        risk_note: "Newer ITE chips (e.g. IT8688E/IT8696E, and IT8686E before Linux 7.5) are \
+                    supported only by the out-of-tree it87 driver (frankcrawford/it87); mainline \
+                    it87 will not bind them. Never use force_id — it misroutes every register access.",
     },
     AllowlistEntry {
         module: "nct6775",
@@ -239,7 +239,10 @@ const SUPERIO_ALLOWLIST: &[AllowlistEntry] = &[
         module: "nct6687",
         vendor: SuperIoVendor::Nuvoton,
         risk_note: "Out-of-tree nct6687d (DKMS), common on MSI boards. Blacklist the in-kernel \
-                    nct6683 (both can bind the same chip and garble readings). Do not load \
+                    nct6683 (both can bind the same chip and garble readings). From Linux 7.5 \
+                    nct6683 controls fans on MSI boards too, so use one or the other; changing \
+                    driver changes the fan header ids, so profiles need their fans added again. \
+                    Do not load \
                     alongside in-kernel nct6775 (DEC-106 brick risk); use a build post-Fred78290 \
                     PR #164, and never load it with force=1 on an NCT679x board — since PR #174 \
                     force=1 attaches to any 0xDxxx chip ID.",
@@ -247,11 +250,12 @@ const SUPERIO_ALLOWLIST: &[AllowlistEntry] = &[
     AllowlistEntry {
         module: "nct6683",
         vendor: SuperIoVendor::Nuvoton,
-        risk_note: "Mainline nct6683 is monitoring-only: the driver publishes pwm read-only on \
-                    every board except Mitac OEM systems (writes are refused even as root) and \
-                    exposes no pwm_enable. For fan control on MSI NCT6687D boards use the \
-                    out-of-tree nct6687d (module `nct6687`); ASRock NCT6686D boards need \
-                    asrock-nct6683 (listed boards) or nct6687d.",
+        risk_note: "Before Linux 7.5 the in-kernel nct6683 is monitoring-only: it publishes pwm \
+                    read-only on every board except Mitac OEM systems (writes are refused even \
+                    as root). From 7.5 it also controls fans on MSI NCT6687D boards, the ASRock \
+                    B850 Steel Legend WiFi and the ASRock BC-250. Otherwise fan control needs an \
+                    out-of-tree driver: nct6687d (module `nct6687`) on MSI boards, \
+                    asrock-nct6683 (listed boards) or nct6687d on ASRock NCT6686D boards.",
     },
     AllowlistEntry {
         module: "f71882fg",
@@ -475,7 +479,15 @@ fn build_chip(
     guard_declines: bool,
     kernel: KernelContext<'_>,
 ) -> SuperIoChip {
-    let expected_module = chip_db::expected_driver(chip_name).to_string();
+    // The running kernel decides only for a chip nothing drives yet: one already
+    // bound, or an out-of-tree `nct6687` already loaded, is the user's choice.
+    let chosen = ev.bound || loaded.iter().any(|m| m == "nct6687");
+    let expected_module = if chosen {
+        chip_db::expected_driver(chip_name)
+    } else {
+        chip_db::expected_driver_on(chip_name, kernel.version)
+    }
+    .to_string();
     let vendor = vendor_for_module(&expected_module);
     let hwmon_present = ev.bound;
     // Observed, never inferred (`BRD-g`): the hwmon name is shared by both
@@ -831,7 +843,10 @@ fn build_recommendation(
         return None;
     };
 
-    let in_mainline = chip_db::chip_driver_in_mainline(chip_name, kernel.version);
+    // For the module recommended, which is not always the one the kernel has:
+    // a loaded out-of-tree `nct6687` stays out-of-tree on 7.5.
+    let in_mainline =
+        chip_db::chip_driver_in_mainline_bound(chip_name, Some(module), kernel.version);
 
     let load_hint = if driver.loaded() {
         // The driver is already loaded but the chip produced no hwmon device —
@@ -1778,6 +1793,32 @@ mod tests {
             format!("{:?}", a.chips),
             format!("{:?}", b.chips),
             "only the ITE tail may branch on the out-of-tree flag"
+        );
+    }
+
+    /// An NCT6687D nothing drives is pointed at the kernel's own `nct6683` from
+    /// 7.5, where it controls fans on MSI boards — unless nct6687d is already
+    /// loaded, when sending the user to a second driver for the chip is wrong.
+    #[test]
+    fn an_unbound_nct6687_follows_the_kernel_unless_nct6687d_is_loaded() {
+        let rec = |kernel, loaded: Vec<String>| {
+            let r = detect_superio(&FakeEvidence {
+                kmsg: vec!["nct6687".into()],
+                kernel,
+                loaded,
+                ..Default::default()
+            });
+            let chip = find(&r, "nct6687");
+            let rec = chip.recommendation.clone().expect("unbound");
+            assert_eq!(chip.expected_module, rec.module);
+            (rec.module, rec.in_mainline)
+        };
+        assert_eq!(rec(Some((7, 4)), vec![]), ("nct6687".into(), false));
+        assert_eq!(rec(Some((7, 5)), vec![]), ("nct6683".into(), true));
+        assert_eq!(rec(None, vec![]), ("nct6687".into(), false));
+        assert_eq!(
+            rec(Some((7, 5)), vec!["nct6687".into()]),
+            ("nct6687".into(), false)
         );
     }
 

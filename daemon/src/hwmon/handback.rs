@@ -36,6 +36,16 @@
 //! <pwmN_enable path>  <pwmN path>  manual      <raw>    write pwm_enable = 1, pwm = raw
 //! <pwmN_enable path>  <pwmN path>  full        -        fancontrol's fallback
 //! ```
+//!
+//! A header on [`HandBack::Automatic`] has a second line after its `mode 2` one:
+//!
+//! ```text
+//! <pwmN_auto_start path>  <pwmN path>  curve-start  <raw>  once pwm_enable reads 2
+//! ```
+//!
+//! A line of its own, rather than a fifth column, so a `ventulus-restore-auto`
+//! older than the daemon skips it (its first field is not the header's enable
+//! file) instead of misreading the mode line and falling back to full speed.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -103,6 +113,14 @@ const DELL_SMM_CHIP: &str = "dell_smm";
 /// accepts only this and `1` (manual).
 const DELL_SMM_BIOS_CONTROL: u8 = 2;
 
+/// `it87`'s automatic mode, the only one with a [`curve_start_path`] to restore.
+const IT87_AUTOMATIC: u8 = 2;
+
+/// The attribute holding the starting duty of `pwm_path`'s firmware curve.
+pub(crate) fn curve_start_path(pwm_path: &str) -> String {
+    format!("{pwm_path}_auto_start")
+}
+
 /// Raw duty at or above which a full-speed fallback counts as having landed.
 ///
 /// `fancontrol`'s own threshold (`pwmdisable`, `-ge 190`): some chips cap or round
@@ -116,6 +134,16 @@ pub enum HandBack {
     /// Write this `pwmN_enable` value back. Never `1`: a header found in manual
     /// mode is [`HandBack::Manual`], because its duty has to come back with it.
     Mode(u8),
+    /// Write `pwmN_enable=2`, then this raw duty to `pwmN_auto_start` (DEC-516).
+    ///
+    /// On an `it87` chip with the newer automatic PWM the manual duty and the
+    /// firmware curve's starting duty are ONE register, so taking the header
+    /// overwrites part of the curve, and mode `2` alone hands back a curve that
+    /// starts at the daemon's last duty. Only `it87` publishes the attribute,
+    /// and only for those chips, so its presence is the condition
+    /// ([`HandBack::with_curve_start`]). A build that restores the register
+    /// itself (frankcrawford/it87 from 2026-12-31) gets the same value twice.
+    Automatic { curve_start: u8 },
     /// Write this `pwmN_enable` value to a switch the driver makes write-only.
     /// Nothing can read it back, so the write succeeding is the only
     /// confirmation there is. Only [`driver_rule`] chooses it (`dell_smm`), never
@@ -150,10 +178,23 @@ impl HandBack {
         }
     }
 
+    /// This action with the firmware curve's starting duty, read before the take
+    /// (DEC-516). Only a header found in automatic mode (`2`) has one to give
+    /// back: in manual mode the same register is the duty [`Self::Manual`]
+    /// already carries, and every other answer is the driver's or the fallback's.
+    #[must_use]
+    pub fn with_curve_start(self, curve_start: Option<u8>) -> Self {
+        match (self, curve_start) {
+            (Self::Mode(IT87_AUTOMATIC), Some(curve_start)) => Self::Automatic { curve_start },
+            _ => self,
+        }
+    }
+
     /// The `(kind, value)` columns of this action's record line.
     fn record_columns(self) -> (&'static str, String) {
         match self {
             Self::Mode(mode) => ("mode", mode.to_string()),
+            Self::Automatic { .. } => ("mode", IT87_AUTOMATIC.to_string()),
             Self::WriteOnlyMode(mode) => ("write-only", mode.to_string()),
             Self::Manual(raw) => ("manual", raw.to_string()),
             Self::FullSpeed => ("full", "-".to_string()),
@@ -197,6 +238,11 @@ pub enum HandBackOutcome {
     /// [`HandBack::WriteOnlyMode`], the write succeeded, which is all such a
     /// switch can report.
     Restored,
+    /// Firmware has the header back in automatic mode, but the starting duty of
+    /// its curve could not be confirmed (DEC-516), so the curve may still start
+    /// at the daemon's last duty. Not a reason for the full-speed fallback: the
+    /// firmware is driving the fan, and its full-speed temperature is untouched.
+    CurveStartUnconfirmed,
     /// The recorded state could not be given back — or none was recorded — and
     /// the header runs at full speed instead.
     FullSpeed,
@@ -235,6 +281,19 @@ pub fn hand_back(
             writer.write_file(enable_path, &mode.to_string()).is_ok()
                 && read_u8(writer, enable_path) == Some(mode)
         }
+        HandBack::Automatic { curve_start } => {
+            let automatic = writer
+                .write_file(enable_path, &IT87_AUTOMATIC.to_string())
+                .is_ok()
+                && read_u8(writer, enable_path) == Some(IT87_AUTOMATIC);
+            // [SAFETY] Only once automatic mode is confirmed: in manual mode this
+            // register is the live duty, so writing it there would move the fan —
+            // and undo the full-speed fallback below.
+            if automatic && !restore_curve_start(writer, pwm_path, curve_start) {
+                return HandBackOutcome::CurveStartUnconfirmed;
+            }
+            automatic
+        }
         HandBack::WriteOnlyMode(mode) => writer.write_file(enable_path, &mode.to_string()).is_ok(),
         HandBack::Manual(raw) => {
             writer.write_file(enable_path, "1").is_ok()
@@ -247,6 +306,16 @@ pub fn hand_back(
         return HandBackOutcome::Restored;
     }
     full_speed(writer, enable_path, pwm_path)
+}
+
+/// Write the firmware curve's starting duty back and read it back (DEC-516).
+///
+/// Always written, never skipped because it already reads right: `it87` serves
+/// this attribute from a cache up to 1.5 s old, so it can still show the original
+/// while the register holds the daemon's duty.
+fn restore_curve_start(writer: &mut dyn SysfsWriter, pwm_path: &str, raw: u8) -> bool {
+    let path = curve_start_path(pwm_path);
+    writer.write_file(&path, &raw.to_string()).is_ok() && read_u8(writer, &path) == Some(raw)
 }
 
 /// `fancontrol`'s `pwmdisable`: `pwmN_enable=0` (no control, full speed); where
@@ -606,6 +675,13 @@ fn render_record(entries: &HashMap<String, Entry>) -> String {
             "{}\t{}\t{kind}\t{value}\n",
             e.enable_path, e.pwm_path
         ));
+        if let Some(HandBack::Automatic { curve_start }) = e.original {
+            out.push_str(&format!(
+                "{}\t{}\tcurve-start\t{curve_start}\n",
+                curve_start_path(&e.pwm_path),
+                e.pwm_path
+            ));
+        }
     }
     out
 }
@@ -788,6 +864,117 @@ mod tests {
                 "{chip}: an unreadable mode is unrecorded"
             );
         }
+    }
+
+    const START: &str = "/sys/class/hwmon/hwmon3/pwm2_auto_start";
+
+    /// An `it87` newer-autopwm header: `pwm2` and `pwm2_auto_start` are one
+    /// register. Measured on a stock driver, frankcrawford/it87 #160.
+    struct SharedRegister(FakeSysfs);
+    impl SysfsWriter for SharedRegister {
+        fn write_file(&mut self, path: &str, value: &str) -> Result<(), HwmonError> {
+            self.0.write_file(path, value)?;
+            if path == PWM || path == START {
+                self.0.files.insert(PWM.into(), value.into());
+                self.0.files.insert(START.into(), value.into());
+            }
+            Ok(())
+        }
+        fn read_file(&self, path: &str) -> Result<String, HwmonError> {
+            self.0.read_file(path)
+        }
+    }
+
+    /// [SAFETY] DEC-516: the firmware curve is given back with the starting duty
+    /// it had, not the daemon's last one — and only after automatic mode.
+    #[test]
+    fn automatic_mode_gets_its_curve_start_back() {
+        let original =
+            HandBack::from_reading("it8688", Some(2), Some(70)).with_curve_start(Some(70));
+        assert_eq!(original, HandBack::Automatic { curve_start: 70 });
+        let mut sysfs = SharedRegister(FakeSysfs::default().with(EN, "2").with(START, "70"));
+        sysfs.write_file(EN, "1").unwrap();
+        sysfs.write_file(PWM, "20").unwrap();
+        assert_eq!(
+            sysfs.0.get(START),
+            Some("20"),
+            "precondition: the duty is in the curve"
+        );
+        sysfs.0.log.clear();
+        let outcome = hand_back(&mut sysfs, EN, PWM, original);
+        assert_eq!(outcome, HandBackOutcome::Restored);
+        assert_eq!(sysfs.0.get(START), Some("70"));
+        assert_eq!(
+            sysfs.0.log,
+            [
+                (EN.to_string(), "2".to_string()),
+                (START.to_string(), "70".to_string())
+            ]
+        );
+    }
+
+    /// [SAFETY] DEC-516: when automatic mode does not take, the fallback owns the
+    /// header — writing the curve start then would replace its 255.
+    #[test]
+    fn the_curve_start_is_never_written_over_the_full_speed_fallback() {
+        let mut sysfs = SharedRegister(
+            FakeSysfs::default()
+                .with(EN, "1")
+                .refusing(EN, "2")
+                .refusing(EN, "0"),
+        );
+        let outcome = hand_back(&mut sysfs, EN, PWM, HandBack::Automatic { curve_start: 70 });
+        assert_eq!(outcome, HandBackOutcome::FullSpeed);
+        assert_eq!(sysfs.0.get(PWM), Some("255"));
+        assert!(sysfs.0.log.iter().all(|(p, _)| p != START));
+    }
+
+    /// DEC-516: a refused curve start is reported, and leaves firmware in charge.
+    #[test]
+    fn a_refused_curve_start_is_reported_and_keeps_automatic_mode() {
+        let mut sysfs = FakeSysfs::default()
+            .with(EN, "1")
+            .with(START, "20")
+            .refusing(START, "70");
+        let outcome = hand_back(&mut sysfs, EN, PWM, HandBack::Automatic { curve_start: 70 });
+        assert_eq!(outcome, HandBackOutcome::CurveStartUnconfirmed);
+        assert!(outcome.released());
+        assert_eq!(sysfs.get(EN), Some("2"));
+    }
+
+    /// DEC-516: only a header found in automatic mode carries a curve start.
+    #[test]
+    fn no_other_original_takes_a_curve_start() {
+        for original in [
+            HandBack::Mode(0),
+            HandBack::Mode(5),
+            HandBack::WriteOnlyMode(2),
+            HandBack::Manual(90),
+            HandBack::FullSpeed,
+        ] {
+            assert_eq!(original.with_curve_start(Some(70)), original);
+        }
+        assert_eq!(HandBack::Mode(2).with_curve_start(None), HandBack::Mode(2));
+    }
+
+    /// DEC-516: the record carries the curve start on its own line, right after
+    /// the header's mode, for the replay that follows a crash.
+    #[test]
+    fn a_curve_start_is_recorded_on_its_own_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join(RECORD_FILE_NAME);
+        let ledger = HandBackLedger::new(&[header("pwm2", Some(EN))]);
+        ledger.set_record_path(record.clone());
+        ledger.note_take("pwm2", Some(HandBack::Automatic { curve_start: 70 }));
+        let body = std::fs::read_to_string(&record).unwrap();
+        let lines: Vec<&str> = body.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            lines,
+            [
+                format!("{EN}\t{PWM}\tmode\t2"),
+                format!("{START}\t{PWM}\tcurve-start\t70"),
+            ]
+        );
     }
 
     /// [SAFETY] `TS-ab`: a switch nothing can read is confirmed by the write

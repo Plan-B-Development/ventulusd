@@ -144,7 +144,8 @@ _/run/ventulus/ventulus.sock_
 
 _/run/ventulus/hwmon-handback_, _gpu-handback_, _gpu-pmfw-handback_
 	What the daemon took and must give back: each motherboard header's
-	original mode or duty, and each GPU it put in manual mode or drove a
+	original mode or duty (and, on an it87 chip, its fan curve's starting
+	duty), and each GPU it put in manual mode or drove a
 	fan curve on. Written before the first write that needs it, and
 	replayed, then removed, by *ventulus-restore-auto* after every stop.
 

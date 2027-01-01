@@ -121,6 +121,9 @@ fn chips_detected(
     headers: &[&crate::hwmon::pwm_discovery::PwmHeaderDescriptor],
     observed: &[crate::hwmon::bound_driver::ObservedDriver],
     kernel: Option<crate::hwmon::chip_db::KernelVersion>,
+    // Whether the out-of-tree `nct6687` is loaded: it then has the NCT6687D
+    // whatever the kernel's own driver could do, even with the link unread.
+    nct6687_loaded: bool,
 ) -> Vec<HwmonChipInfo> {
     // Keyed by the canonical chip name (DEC-442); the sysfs spelling rides
     // beside it and is the same for every header of one chip.
@@ -140,16 +143,22 @@ fn chips_detected(
             let bound_driver =
                 crate::hwmon::bound_driver::driver_for_device(observed, &chip_name, &device_id)
                     .map(str::to_string);
-            let in_mainline = diagnostics::chip_driver_in_mainline_bound(
-                &chip_name,
-                bound_driver.as_deref(),
-                kernel,
-            );
+            let driver = bound_driver.as_deref().or_else(|| {
+                (nct6687_loaded && diagnostics::expected_driver(&chip_name) == "nct6687")
+                    .then_some("nct6687")
+            });
+            let in_mainline =
+                diagnostics::chip_driver_in_mainline_bound(&chip_name, driver, kernel);
+            let expected_driver = if driver == Some("nct6687") {
+                diagnostics::expected_driver(&chip_name)
+            } else {
+                crate::hwmon::chip_db::expected_driver_on(&chip_name, kernel)
+            };
             let sysfs_chip_name = sysfs_names
                 .remove(&(chip_name.clone(), device_id.clone()))
                 .unwrap_or_else(|| chip_name.clone());
             HwmonChipInfo {
-                expected_driver: diagnostics::expected_driver(&chip_name).to_string(),
+                expected_driver: expected_driver.to_string(),
                 chip_name,
                 sysfs_chip_name,
                 device_id,
@@ -169,11 +178,15 @@ fn build_hardware_diagnostics(state: &AppState) -> (StatusCode, Json<serde_json:
     let observed = crate::hwmon::bound_driver::scan_bound_drivers(std::path::Path::new(
         crate::hwmon::HWMON_SYSFS_ROOT,
     ));
+    let kernel_modules = diagnostics::detect_loaded_modules();
     let chips_detected: Vec<HwmonChipInfo> = match state.hwmon_controller {
         Some(ref controller) => chips_detected(
             &controller.headers().iter().collect::<Vec<_>>(),
             &observed,
             kernel,
+            kernel_modules
+                .iter()
+                .any(|m| m.name == "nct6687" && m.loaded),
         ),
         None => Vec::new(),
     };
@@ -292,9 +305,6 @@ fn build_hardware_diagnostics(state: &AppState) -> (StatusCode, Json<serde_json:
             f64::from(state.cache.coolant_limit_c()) - crate::constants::COOLANT_RELEASE_MARGIN_C
         }),
     };
-
-    // Kernel module detection
-    let kernel_modules = diagnostics::detect_loaded_modules();
 
     // Revert counts from pwm_enable watchdog
     // One lock, both maps: taken separately they could straddle a reclaim and
@@ -636,10 +646,25 @@ mod tests {
             header("it8696", "hwmon4", 1),
         ];
         let refs: Vec<&PwmHeaderDescriptor> = headers.iter().collect();
-        let chips = chips_detected(&refs, &observed, Some((7, 2)));
+        let chips = chips_detected(&refs, &observed, Some((7, 2)), false);
 
         let nct = chips.iter().find(|c| c.chip_name == "nct6687").unwrap();
         assert_eq!(nct.expected_driver, "nct6687", "the name still guesses");
+        let on_7_5 = chips_detected(&refs, &observed, Some((7, 5)), false);
+        let nct_7_5 = on_7_5.iter().find(|c| c.chip_name == "nct6687").unwrap();
+        assert_eq!(nct_7_5.expected_driver, "nct6683", "7.5's own driver");
+
+        // No link read, nct6687d loaded: never point its chip at a second driver.
+        for (loaded, expected, mainline) in [(true, "nct6687", false), (false, "nct6683", true)] {
+            let chips = chips_detected(&refs, &[], Some((7, 5)), loaded);
+            let c = chips.iter().find(|c| c.chip_name == "nct6687").unwrap();
+            assert_eq!(
+                (c.expected_driver.as_str(), c.in_mainline_kernel),
+                (expected, mainline)
+            );
+            let ite = chips.iter().find(|c| c.chip_name == "it8696").unwrap();
+            assert_eq!(ite.expected_driver, "it87", "no other chip is affected");
+        }
         assert_eq!(nct.bound_driver.as_deref(), Some("nct6683"));
         assert!(
             !diagnostics::chip_driver_in_mainline_bound("nct6687", None, Some((7, 2))),
@@ -671,7 +696,7 @@ mod tests {
             ..Default::default()
         };
         let refs = [&header];
-        let on = |kernel| chips_detected(&refs, &[], kernel)[0].in_mainline_kernel;
+        let on = |kernel| chips_detected(&refs, &[], kernel, false)[0].in_mainline_kernel;
         assert!(on(Some((7, 1))));
         assert!(!on(Some((7, 0))));
         assert!(!on(None));

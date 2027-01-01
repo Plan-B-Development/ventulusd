@@ -2918,6 +2918,11 @@ fn give_back_unheld(
                 "hwmon {id}: nothing holds it any more — handed back to what it was doing \
                  before the daemon took it"
             ),
+            Ok(Some(HandBackOutcome::CurveStartUnconfirmed)) => log::warn!(
+                "hwmon {id}: nothing holds it any more — handed back to the firmware's own \
+                 curve, but the curve's starting speed could not be restored; a restart of \
+                 the machine lets the BIOS set it again"
+            ),
             Ok(Some(HandBackOutcome::FullSpeed)) => log::warn!(
                 "hwmon {id}: nothing holds it any more, but its recorded mode could not be \
                  given back, so it was left at FULL SPEED"

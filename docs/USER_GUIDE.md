@@ -1209,6 +1209,13 @@ None can be turned off; the only setting is the coolant limit.
   "Before" is the moment the daemon first took the header in that run, so if
   another fan program held it then, that program's setting is what comes back
   (§ Who writes the fans).
+  On many ITE (`it87`) chips the manual duty and the starting duty of the chip's own fan
+  curve are one register, so driving a header overwrites that part of the BIOS curve.
+  The daemon records it (`pwmN_auto_start`) before its first write, and writes it back
+  once the header is in automatic mode again. Where the driver does not publish that file
+  there is nothing to restore it from, and out-of-tree it87 builds from 2026-12-31 also
+  restore it themselves. If the value does not read back, the header stays in automatic
+  mode and the journal says so; a reboot sets the BIOS curve up again.
   A GPU the daemon never wrote a curve to is not touched, so a curve LACT or
   CoreCtrl put on a card your profile does not name survives a stop or a restart;
   so does one put on a card after **Restore GPU Fan to Automatic** handed it back.

@@ -25,9 +25,9 @@ use crate::api::responses::{KernelModuleInfo, ModuleCollisionInfo};
 /// Known hwmon driver modules and whether they're in the mainline kernel.
 ///
 /// Note on `it87`: the *module name* exists in the mainline tree, but most
-/// AM5/Z790-class chips people run (IT8625E/IT8686E/IT8688E/IT8696E) still
-/// want the out-of-tree frankcrawford/it87 fork. IT8689E is in mainline from
-/// 7.1 (commit 66b8eaf; [`mainline_since`]) and IT87952E enumerates since 6.3
+/// AM5/Z790-class chips people run (IT8625E/IT8688E/IT8696E) still want the
+/// out-of-tree frankcrawford/it87 fork. IT8689E is in mainline from 7.1 (commit
+/// 66b8eaf) and IT8686E from 7.5 ([`mainline_since`]), and IT87952E enumerates since 6.3
 /// (commit d44cb4cd7456 — v6.2 lacks it, v6.3 has it; re-checked 2026-09-24),
 /// but for dual-chip control, and for the GIGABYTE layout ID, the DKMS build is
 /// what they need. Marking the module `false` keeps the modules table honest for
@@ -106,7 +106,7 @@ pub(crate) fn expected_driver_for_chip(chip_name: &str) -> &'static str {
     // `nct6683` registers its hwmon device by chip kind — `nct6683_device_names[]
     // = {"nct6683","nct6686","nct6687"}` — exactly the names the out-of-tree
     // `nct6687d` uses. So an MSI NCT6687D bound by the in-kernel, read-only
-    // `nct6683` (pwm 0444 on every customer ID but Mitac; no pwm_enable) is
+    // `nct6683` (before 7.5: pwm 0444 on every customer ID but Mitac, no pwm_enable) is
     // hwmon "nct6687", and this function maps it to the out-of-tree module it is
     // not running. The mapping below is a best guess keyed on the name; the
     // driver actually bound is read from `/sys/class/hwmon/hwmonN/device/driver`
@@ -116,12 +116,12 @@ pub(crate) fn expected_driver_for_chip(chip_name: &str) -> &'static str {
     //
     // `BRD-ac`: the guess matters only where nothing is bound — then it is the
     // module the load recommendation names. An NCT6686D is an ASRock part, and
-    // the in-kernel `nct6683` binds it (monitoring only; PWM writes for ASRock
-    // await an upstream series), so that is what an unbound one is pointed at,
+    // the in-kernel `nct6683` binds it (monitoring only, except the B850 Steel
+    // Legend WiFi and BC-250 from 7.5), so that is what an unbound one is pointed at,
     // as the GUI's chip guidance does. The out-of-tree drivers that write to
     // it are named in the `nct6683` risk note and docs/19, not loaded blind.
     if lower.starts_with("nct6683") || lower.starts_with("nct6686") {
-        return "nct6683"; // mainline, monitoring-only (driver withholds write permission)
+        return "nct6683"; // mainline; fan control on two boards only, from 7.5
     }
     if lower.starts_with("nct6687") {
         // Usually out-of-tree nct6687d (MSI) — but mainline nct6683 uses this
@@ -234,16 +234,40 @@ pub fn kernel_version(release: Option<&str>) -> Option<KernelVersion> {
 /// `it8613`: 7.4 (commit 600a85f556b7, five fans and five PWM channels; merged
 /// with hwmon-for-v7.4 on 2026-10-26; absent at v7.3, present at 7.4-rc4 —
 /// re-checked 2026-11-27, curator `DRV-10`). A 7.4 release candidate reads as
-/// 7.4 and has it. The GUI's `ChipGuidance.mainline_since` holds the same two.
+/// 7.4 and has it.
+///
+/// `it8686` and `it8607`: 7.5 (commits c6f2b176 and b23c4785; merged with
+/// `hwmon-for-v7.5-rc1` on 2026-12-22, absent at v7.4; read on mainline
+/// 2027-01-01, before 7.5-rc1 was tagged). The GUI's
+/// `ChipGuidance.mainline_since` holds the same four.
 pub fn mainline_since(chip_name: &str) -> Option<KernelVersion> {
     let lower = chip_name.to_lowercase();
     if lower.starts_with("it8689") {
         Some((7, 1))
     } else if lower.starts_with("it8613") {
         Some((7, 4))
+    } else if lower.starts_with("it8686") || lower.starts_with("it8607") {
+        Some((7, 5))
     } else {
         None
     }
+}
+
+/// The first release whose in-kernel `nct6683` controls fans on MSI boards with
+/// an NCT6687D or NCT6687D-R (commits a9a8d1de and 119efcb9, merged 2026-12-22).
+/// Before it the driver only reads that chip, and fan control needs the
+/// out-of-tree `nct6687d`.
+pub const NCT6683_MSI_CONTROL_SINCE: KernelVersion = (7, 5);
+
+/// [`expected_driver`] for the running kernel: the module an UNBOUND chip is
+/// pointed at. It differs from the name's guess for one chip, an NCT6687D on a
+/// kernel whose own `nct6683` controls it. An unread version keeps the guess.
+pub fn expected_driver_on(chip_name: &str, kernel: Option<KernelVersion>) -> &'static str {
+    let driver = expected_driver_for_chip(chip_name);
+    if driver == "nct6687" && kernel.is_some_and(|k| k >= NCT6683_MSI_CONTROL_SINCE) {
+        return "nct6683";
+    }
+    driver
 }
 
 /// Whether a chip's driver is in the mainline kernel **running here**.
@@ -264,7 +288,7 @@ pub fn mainline_since(chip_name: &str) -> Option<KernelVersion> {
 /// version number, so a distribution kernel that backported the chip reads as
 /// lacking it.
 pub fn chip_driver_in_mainline(chip_name: &str, kernel: Option<KernelVersion>) -> bool {
-    let driver = expected_driver_for_chip(chip_name);
+    let driver = expected_driver_on(chip_name, kernel);
     // ITE chips IT8625E+ require out-of-tree frankcrawford/it87
     if driver == "it87" {
         let lower = chip_name.to_lowercase();
@@ -302,7 +326,7 @@ pub fn chip_driver_in_mainline_bound(
 ) -> bool {
     let module = |d: &str| d.trim().replace('-', "_");
     if let Some(bound) = bound_driver.map(module) {
-        if bound != module(expected_driver_for_chip(chip_name)) {
+        if bound != module(expected_driver_on(chip_name, kernel)) {
             if let Some((_, mainline)) = KNOWN_MODULES.iter().find(|(name, _)| *name == bound) {
                 return *mainline;
             }
@@ -853,10 +877,11 @@ const GIGABYTE_DUAL_CHIP_BOARDS: &[DualChipEntry] = &[
     // `BLD-10` (curator 2026-10-15): the 2026 AM5 800-series boards whose SIV has
     // both an `it8696_<siv>` and an `it87952_<siv>` stanza in the it87 fork's
     // `Sensors configs/Gigabyte/configs/gigabyte-it87-amd.conf` (as of 626ad08,
-    // its last change; unchanged at HEAD bd7a566), each secondary carrying
+    // re-read at a438c2b), each secondary carrying
     // SYS_FAN5/6_PUMP. No exact-board log —
-    // Evidence C, the tier the Z890 rows were enrolled on. Each name matches only
-    // itself (and its ICE edition, same SIV) among the catalogue's 766 names.
+    // Evidence C, the tier the Z890 rows were enrolled on. Of the catalogue's 894
+    // names (2027-01-01), no row here matches a board whose SIV has other chips,
+    // but for the two B450 AORUS PRO boards below.
     // SIV 0xA0080908 — the X870E AORUS ELITE X3D / PRO X3D SIV. "X870 AORUS ELITE
     // X3D" also covers the X3D ICE.
     DualChipEntry {
@@ -871,11 +896,13 @@ const GIGABYTE_DUAL_CHIP_BOARDS: &[DualChipEntry] = &[
         fanless: &[],
         alt_primary: &[],
     },
-    // Not "X870 EAGLE WIFI7" (single IT8696E); "X870E EAGLE WIFI7" is not a
-    // substring of "X870E EAGLE X3D WIFI7", so both are listed.
+    // Single chip, kept under the guard. Listed as dual-chip until the it87
+    // configs moved it from SIV 0xA0080908 to 0xA0060507, which has an IT8696E
+    // stanza alone (9315e13, 2026-12-05). Catalogue only, no board log: evidence
+    // C. Not a substring of "X870E EAGLE X3D WIFI7", so both are listed.
     DualChipEntry {
         board_name: "X870E EAGLE WIFI7",
-        chips: &["it8696", "it87952"],
+        chips: &["it8696"],
         fanless: &[],
         alt_primary: &[],
     },
@@ -1077,7 +1104,9 @@ const GIGABYTE_DUAL_CHIP_BOARDS: &[DualChipEntry] = &[
     // is weak evidence (`BLD-12`, 2026-10-15): it is one voltage-only stanza
     // shared by eleven SIVs, single-chip boards included, ignoring every temp, fan
     // and pwm; no Z390 board has been seen binding an IT8686E, and it87 PR #143
-    // shows an IT8688E on a Z390 AORUS PRO WIFI. Accepting it stays harmless.
+    // shows an IT8688E on a Z390 AORUS PRO WIFI. Upstream moved those voltages
+    // into the `it8688` stanzas and dropped it on 2026-12-26 (17ad433), citing
+    // six board logs with an IT8688E. Accepting it stays harmless.
     DualChipEntry {
         board_name: "Z390 AORUS MASTER",
         chips: &["it8688", "it8792"],
@@ -2729,7 +2758,6 @@ mod tests {
             "X870 AORUS ELITE X3D",
             "X870 AORUS ELITE X3D ICE",
             "B850 AORUS ELITE X3D",
-            "X870E EAGLE WIFI7",
             "X870E EAGLE X3D WIFI7",
             "X870E AERO X3D WOOD",
             "X870E AERO X3D DARK WOOD",
@@ -2741,6 +2769,8 @@ mod tests {
         ] {
             assert_eq!(listed_chips_for_board(gb, board), am5, "{board}");
         }
+        // Moved to a single-chip SIV upstream; listed so the guard names it.
+        assert_eq!(listed_chips_for_board(gb, "X870E EAGLE WIFI7"), ["it8696"]);
         let trx50 = ["it8689".to_string(), "it87952".to_string()];
         for board in ["TRX50 AI TOP", "TRX50 AERO D"] {
             assert_eq!(listed_chips_for_board(gb, board), trx50, "{board}");
@@ -3261,6 +3291,39 @@ mod tests {
         assert!(chip_driver_in_mainline("nct6683", None));
         assert!(chip_driver_in_mainline("nct6686", None));
         assert!(!chip_driver_in_mainline("nct6687", None));
+    }
+
+    #[test]
+    fn an_nct6687_is_mainline_from_7_5_unless_the_out_of_tree_driver_has_it() {
+        let mainline = |bound, kernel| chip_driver_in_mainline_bound("nct6687", bound, kernel);
+        assert!(!mainline(None, Some((7, 4))));
+        assert!(mainline(None, Some((7, 5))));
+        assert!(!mainline(Some("nct6687"), Some((7, 5))), "nct6687d bound");
+        assert!(mainline(Some("nct6683"), Some((7, 4))), "nct6683 bound");
+    }
+
+    #[test]
+    fn an_unbound_nct6687_is_pointed_at_the_kernel_driver_that_controls_it() {
+        assert_eq!(expected_driver_on("nct6687", Some((7, 4))), "nct6687");
+        assert_eq!(expected_driver_on("nct6687", Some((7, 5))), "nct6683");
+        assert_eq!(expected_driver_on("nct6687", Some((8, 0))), "nct6683");
+        // An unread kernel version keeps the answer every kernel had before.
+        assert_eq!(expected_driver_on("nct6687", None), "nct6687");
+        for chip in ["nct6686", "nct6798", "it8688"] {
+            assert_eq!(
+                expected_driver_on(chip, Some((7, 5))),
+                expected_driver(chip)
+            );
+        }
+    }
+
+    #[test]
+    fn it8686_and_it8607_are_mainline_from_7_5() {
+        for chip in ["it8686", "it8607", "it8686_30040607"] {
+            assert!(!chip_driver_in_mainline(chip, Some((7, 4))), "{chip}");
+            assert!(chip_driver_in_mainline(chip, Some((7, 5))), "{chip}");
+            assert!(!chip_driver_in_mainline(chip, None), "{chip}");
+        }
     }
 
     #[test]

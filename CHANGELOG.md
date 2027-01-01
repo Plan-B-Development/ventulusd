@@ -5,6 +5,32 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+### Added
+
+- **Linux 7.5 driver knowledge.** On kernel 7.5 or later the daemon names the kernel's own `nct6683`
+  as the driver for an MSI board's NCT6687D, which it can control from that version, and treats the
+  IT8686E and IT8607E as supported by the kernel's own `it87`. Nothing changes on older kernels, or
+  where the out-of-tree `nct6687d` is already loaded.
+- **Header, rail and temperature names for 128 more Gigabyte boards** (894 in all), from the it87
+  project's board list of 2026-12-31. Some headers gain a pump name, and with it the pump
+  protections: pwm4 on several Intel boards with an IT8689E is now `SYS_FAN3_PUMP`. No CPU or
+  pump header lost its name.
+
+### Changed
+
+- **The Gigabyte X870E EAGLE WIFI7 is no longer expected to have a second fan chip.** The it87 board
+  list was corrected on 2026-12-05, so the daemon stops warning that an IT87952E is missing there.
+
+### Fixed
+
+- **Giving a header back to the BIOS now restores the start of its fan curve on ITE (`it87`) chips.**
+  On many of them the speed Ventulus sets and the starting speed of the BIOS curve are the same
+  register, so a header came back in automatic mode with a changed curve, depending on the last speed
+  set. The daemon now records the value first and writes it back, at
+  every stop and in the crash backstop. It can only do so where the driver publishes
+  `pwmN_auto_start`. **Restart the machine once after updating:** a curve changed by an
+  earlier version stays changed until the BIOS sets it up again.
+
 ### Security
 
 - **Closed a known way for another program on the desktop bus to make the tray stop answering**

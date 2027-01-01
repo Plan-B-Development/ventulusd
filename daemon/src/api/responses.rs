@@ -2392,7 +2392,8 @@ pub struct HwmonChipInfo {
     pub sysfs_chip_name: String,
     pub device_id: String,
     /// The driver the chip NAME suggests — a guess, wrong in both directions
-    /// for the nct668x family, whose two drivers share hwmon names.
+    /// for the nct668x family, whose two drivers share hwmon names. For the
+    /// running kernel: an NCT6687D is `nct6683`'s from 7.5.
     pub expected_driver: String,
     /// The kernel driver actually bound, read from the hwmon device's
     /// `device/driver` link (`BRD-g`, DEC-469). Absent when no link was read.

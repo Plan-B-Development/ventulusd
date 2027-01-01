@@ -2,7 +2,7 @@
 //! toolkit) — do not edit by hand; regenerate it, then `cargo fmt` (DEC-464).
 //!
 //! Source: <https://github.com/frankcrawford/it87> at commit
-//! `bd7a566c8a60fe0308d67e26761e16260368191a`, directory `Sensors configs/Gigabyte/configs`:
+//! `a438c2bb2a5be7b0470c2e2389277bf46c92ed95`, directory `Sensors configs/Gigabyte/configs`:
 //! `gigabyte-it87-amd.conf`, `gigabyte-it87-intel.conf`, and — for the X299 boards, whose maps
 //! depend on the CPU family — only the channels on which
 //! `gigabyte-it87-intel-kabylakex.conf` and `gigabyte-it87-intel-skylakex.conf` agree.
@@ -21,10 +21,10 @@
 
 use super::board_catalogue::{named, BoardChannel as C, BoardRail as R, Stanza};
 
-pub(super) const UPSTREAM_COMMIT: &str = "bd7a566c8a60fe0308d67e26761e16260368191a";
+pub(super) const UPSTREAM_COMMIT: &str = "a438c2bb2a5be7b0470c2e2389277bf46c92ed95";
 
 pub(super) static AMD: &[Stanza] = &[
-    // gigabyte-it87-amd.conf:36
+    // gigabyte-it87-amd.conf:37
     Stanza {
         chips: &[
             ("it8686", 0x1002_0507),
@@ -67,12 +67,13 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOC MOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:84
+    // gigabyte-it87-amd.conf:88
     Stanza {
         chips: &[
             ("it8686", 0x1003_0507),
             ("it8686", 0x3003_0507),
             ("it8686", 0x3103_0507),
+            ("it8689", 0x3103_0507),
             ("it8689", 0x3203_0507),
         ],
         rails: &[
@@ -109,7 +110,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOC MOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:131
+    // gigabyte-it87-amd.conf:136
     Stanza {
         chips: &[
             ("it8686", 0x1004_0607),
@@ -151,7 +152,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOC MOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:170
+    // gigabyte-it87-amd.conf:176
     Stanza {
         chips: &[("it8686", 0x1005_0607), ("it8686", 0x1105_0607)],
         rails: &[
@@ -188,7 +189,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOC MOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:209
+    // gigabyte-it87-amd.conf:215
     Stanza {
         chips: &[("it8686", 0x1008_090B), ("it8686", 0x3008_090B)],
         rails: &[
@@ -225,7 +226,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-amd.conf:244
+    // gigabyte-it87-amd.conf:250
     Stanza {
         chips: &[("it8792", 0x1008_090B)],
         rails: &[
@@ -255,7 +256,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:270
+    // gigabyte-it87-amd.conf:276
     Stanza {
         chips: &[("it8686", 0x2008_090D)],
         rails: &[
@@ -292,7 +293,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-amd.conf:305
+    // gigabyte-it87-amd.conf:311
     Stanza {
         chips: &[("it8792", 0x2008_090D)],
         rails: &[
@@ -322,7 +323,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:336
+    // gigabyte-it87-amd.conf:341
     Stanza {
         chips: &[("it8686", 0x2108_090D), ("it8686", 0x2208_090D)],
         rails: &[
@@ -359,7 +360,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-amd.conf:374
+    // gigabyte-it87-amd.conf:378
     Stanza {
         chips: &[("it8792", 0x2108_090D), ("it8792", 0x2208_090D)],
         rails: &[
@@ -389,7 +390,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:415
+    // gigabyte-it87-amd.conf:419
     Stanza {
         chips: &[
             ("it8686", 0x3005_0607),
@@ -432,7 +433,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOC MOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:449
+    // gigabyte-it87-amd.conf:453
     Stanza {
         chips: &[("it8792", 0x3008_0907)],
         rails: &[
@@ -462,15 +463,15 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:474; withheld, two derivations disagree: in4
+    // gigabyte-it87-amd.conf:478; withheld, two derivations disagree: in4
     Stanza {
         chips: &[("it8792", 0x3008_090B)],
         rails: &[
-            (0, named("DDRVTT CH(A/B)", 1.0)),
-            (1, named("Chipset Core", 1.0)),
-            (2, R::Unmapped),
-            (3, named("CPU VDD18", 1.0)),
-            (5, R::Unmapped),
+            (0, R::Unmapped),
+            (1, named("DDRVTT CH(A/B)", 1.0)),
+            (2, named("Chipset Core", 1.0)),
+            (3, R::Unmapped),
+            (5, named("Chipset Core 2.5V", 1.649)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
@@ -491,15 +492,15 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:500; withheld, two derivations disagree: in4
+    // gigabyte-it87-amd.conf:504; withheld, two derivations disagree: in4
     Stanza {
         chips: &[("it8792", 0x3108_090B)],
         rails: &[
-            (0, named("DDRVTT CH(A/B)", 1.0)),
-            (1, named("Chipset Core", 1.0)),
-            (2, R::Unmapped),
-            (3, named("CPU VDD18", 1.0)),
-            (5, R::Unmapped),
+            (0, R::Unmapped),
+            (1, named("DDRVTT CH(A/B)", 1.0)),
+            (2, named("Chipset Core", 1.0)),
+            (3, R::Unmapped),
+            (5, named("DDRVPP CH(A/B)", 1.649)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
@@ -520,7 +521,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:525
+    // gigabyte-it87-amd.conf:529
     Stanza {
         chips: &[("it8688", 0x4003_0407)],
         rails: &[
@@ -557,7 +558,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("PCH")),
         ],
     },
-    // gigabyte-it87-amd.conf:562
+    // gigabyte-it87-amd.conf:566
     Stanza {
         chips: &[("it8688", 0x4005_0607)],
         rails: &[
@@ -594,7 +595,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("PCH")),
         ],
     },
-    // gigabyte-it87-amd.conf:610
+    // gigabyte-it87-amd.conf:614
     Stanza {
         chips: &[
             ("it8688", 0x4008_090A),
@@ -636,7 +637,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("PCH")),
         ],
     },
-    // gigabyte-it87-amd.conf:647
+    // gigabyte-it87-amd.conf:651
     Stanza {
         chips: &[("it8792", 0x4008_090A), ("it87952", 0x8108_090A)],
         rails: &[
@@ -665,7 +666,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:678
+    // gigabyte-it87-amd.conf:682
     Stanza {
         chips: &[
             ("it8688", 0x4008_090B),
@@ -706,7 +707,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("PCH")),
         ],
     },
-    // gigabyte-it87-amd.conf:714
+    // gigabyte-it87-amd.conf:718
     Stanza {
         chips: &[("it8792", 0x4008_090B)],
         rails: &[
@@ -736,7 +737,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:744
+    // gigabyte-it87-amd.conf:748
     Stanza {
         chips: &[
             ("it8792", 0x4108_090B),
@@ -769,7 +770,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:771
+    // gigabyte-it87-amd.conf:775
     Stanza {
         chips: &[("it8688", 0x5008_090B), ("it8688", 0x5108_090B)],
         rails: &[
@@ -806,7 +807,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-amd.conf:806
+    // gigabyte-it87-amd.conf:810
     Stanza {
         chips: &[("it8792", 0x5008_090B)],
         rails: &[
@@ -836,7 +837,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:832
+    // gigabyte-it87-amd.conf:836
     Stanza {
         chips: &[("it8792", 0x5108_090B)],
         rails: &[
@@ -865,7 +866,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:857
+    // gigabyte-it87-amd.conf:861
     Stanza {
         chips: &[("it8688", 0x5208_090B)],
         rails: &[
@@ -902,7 +903,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-amd.conf:891
+    // gigabyte-it87-amd.conf:895
     Stanza {
         chips: &[("it8792", 0x5208_090B)],
         rails: &[
@@ -931,7 +932,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:916
+    // gigabyte-it87-amd.conf:920
     Stanza {
         chips: &[("it8688", 0x5308_090A)],
         rails: &[
@@ -968,7 +969,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-amd.conf:950
+    // gigabyte-it87-amd.conf:954
     Stanza {
         chips: &[("it8792", 0x5308_090A)],
         rails: &[
@@ -997,7 +998,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:1003
+    // gigabyte-it87-amd.conf:1008
     Stanza {
         chips: &[
             ("it8688", 0x6003_0507),
@@ -1039,7 +1040,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("PCH")),
         ],
     },
-    // gigabyte-it87-amd.conf:1061
+    // gigabyte-it87-amd.conf:1068
     Stanza {
         chips: &[
             ("it8688", 0x6005_0607),
@@ -1081,15 +1082,126 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("PCH")),
         ],
     },
-    // gigabyte-it87-amd.conf:1103; withheld, two derivations disagree: in4
+    // gigabyte-it87-amd.conf:1105
+    Stanza {
+        chips: &[("it8689", 0x6006_0507)],
+        rails: &[
+            (0, named("CPU Vcore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VCORE SOC", 1.0)),
+            (5, named("CPU VDDP", 1.0)),
+            (6, named("DRAM CH(A/B)", 1.0)),
+        ],
+        fans: &[
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2")),
+            (4, C::Named("SYS_FAN3")),
+            (5, C::Named("CPU_OPT")),
+            (6, C::Named("SYS_FAN4_PUMP")),
+        ],
+        pwms: &[
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2")),
+            (4, C::Named("SYS_FAN3")),
+            (5, C::Named("CPU_OPT")),
+            (6, C::Named("SYS_FAN4_PUMP")),
+        ],
+        temps: &[
+            (1, C::Named("System 1")),
+            (2, C::Named("System 2")),
+            (3, C::Named("CPU")),
+            (4, C::Unmapped),
+            (5, C::Named("VRM MOS")),
+            (6, C::Named("PCH")),
+        ],
+    },
+    // gigabyte-it87-amd.conf:1142
+    Stanza {
+        chips: &[("it8689", 0x6006_0607)],
+        rails: &[
+            (0, named("CPU Vcore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VCORE SOC", 1.0)),
+            (5, named("CPU VDDP", 1.0)),
+            (6, named("DRAM CH(A/B)", 1.0)),
+        ],
+        fans: &[
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2")),
+            (4, C::Named("SYS_FAN3")),
+            (5, C::Named("CPU_OPT")),
+            (6, C::Named("SYS_FAN4_PUMP")),
+        ],
+        pwms: &[
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2")),
+            (4, C::Named("SYS_FAN3")),
+            (5, C::Named("CPU_OPT")),
+            (6, C::Named("SYS_FAN4_PUMP")),
+        ],
+        temps: &[
+            (1, C::Named("System 1")),
+            (2, C::Named("System 2")),
+            (3, C::Named("CPU")),
+            (4, C::Named("PCIEX16")),
+            (5, C::Named("VRM MOS")),
+            (6, C::Named("PCH")),
+        ],
+    },
+    // gigabyte-it87-amd.conf:1182
+    Stanza {
+        chips: &[("it8689", 0x6104_0507)],
+        rails: &[
+            (0, named("CPU Vcore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VCORE SOC", 1.0)),
+            (5, named("CPU VDDP", 1.0)),
+            (6, named("DRAM CH(A/B)", 1.0)),
+        ],
+        fans: &[
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2_PUMP")),
+            (4, C::Unmapped),
+            (5, C::Named("CPU_OPT")),
+            (6, C::Unmapped),
+        ],
+        pwms: &[
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2_PUMP")),
+            (4, C::Unmapped),
+            (5, C::Named("CPU_OPT")),
+            (6, C::Unmapped),
+        ],
+        temps: &[
+            (1, C::Named("System 1")),
+            (2, C::Named("VSOCMOS")),
+            (3, C::Named("CPU")),
+            (4, C::Unmapped),
+            (5, C::Named("VRM MOS")),
+            (6, C::Named("PCH")),
+        ],
+    },
+    // gigabyte-it87-amd.conf:1224; withheld, two derivations disagree: in4
     Stanza {
         chips: &[("it8792", 0x6008_090B), ("it8792", 0x6108_090B)],
         rails: &[
-            (0, named("DDRVTT CH(A/B)", 1.0)),
-            (1, named("Chipset Core", 1.0)),
-            (2, R::Unmapped),
-            (3, named("CPU VDD18", 1.0)),
-            (5, R::Unmapped),
+            (0, R::Unmapped),
+            (1, named("DDRVTT CH(A/B)", 1.0)),
+            (2, named("Chipset Core", 1.0)),
+            (3, R::Unmapped),
+            (5, named("PM_2V5", 1.649)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
@@ -1110,7 +1222,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:1136
+    // gigabyte-it87-amd.conf:1259
     Stanza {
         chips: &[
             ("it8689", 0x6102_0507),
@@ -1151,15 +1263,9 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("PCH")),
         ],
     },
-    // gigabyte-it87-amd.conf:1185
+    // gigabyte-it87-amd.conf:1293
     Stanza {
-        chips: &[
-            ("it8688", 0x8003_0407),
-            ("it8688", 0x8006_0607),
-            ("it8688", 0x8008_090A),
-            ("it8688", 0x800A_090A),
-            ("it8688", 0x8108_090A),
-        ],
+        chips: &[("it8688", 0x8003_0407)],
         rails: &[
             (0, named("CPU Vcore", 1.0)),
             (1, named("+3.3V", 1.649)),
@@ -1170,31 +1276,31 @@ pub(super) static AMD: &[Stanza] = &[
             (6, named("DRAM CH(A/B)", 1.0)),
         ],
         fans: &[
-            (1, C::Unmapped),
-            (2, C::Unmapped),
-            (3, C::Unmapped),
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2")),
             (4, C::Unmapped),
             (5, C::Unmapped),
             (6, C::Unmapped),
         ],
         pwms: &[
-            (1, C::Unmapped),
-            (2, C::Unmapped),
-            (3, C::Unmapped),
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2")),
             (4, C::Unmapped),
             (5, C::Unmapped),
             (6, C::Unmapped),
         ],
         temps: &[
-            (1, C::Unmapped),
+            (1, C::Named("System")),
             (2, C::Unmapped),
-            (3, C::Unmapped),
+            (3, C::Named("CPU")),
             (4, C::Unmapped),
-            (5, C::Unmapped),
-            (6, C::Unmapped),
+            (5, C::Named("VRM MOS")),
+            (6, C::Named("PCH")),
         ],
     },
-    // gigabyte-it87-amd.conf:1219; withheld, two derivations disagree: in0, in1, in2, in3, in4, in5, in6
+    // gigabyte-it87-amd.conf:1293; withheld, two derivations disagree: in0, in1, in2, in3, in4, in5, in6
     Stanza {
         chips: &[("it8689", 0x8003_0407)],
         rails: &[],
@@ -1223,7 +1329,44 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("PCH")),
         ],
     },
-    // gigabyte-it87-amd.conf:1253; withheld, two derivations disagree: in0, in1, in2, in3, in4, in5, in6
+    // gigabyte-it87-amd.conf:1330
+    Stanza {
+        chips: &[("it8688", 0x8006_0607)],
+        rails: &[
+            (0, named("CPU Vcore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VCORE SOC", 1.0)),
+            (5, named("CPU VDDP", 1.0)),
+            (6, named("DRAM CH(A/B)", 1.0)),
+        ],
+        fans: &[
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2")),
+            (4, C::Named("SYS_FAN3")),
+            (5, C::Named("CPU_OPT")),
+            (6, C::Named("SYS_FAN4_PUMP")),
+        ],
+        pwms: &[
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2")),
+            (4, C::Named("SYS_FAN3")),
+            (5, C::Named("CPU_OPT")),
+            (6, C::Named("SYS_FAN4_PUMP")),
+        ],
+        temps: &[
+            (1, C::Named("System 1")),
+            (2, C::Named("System 2")),
+            (3, C::Named("CPU")),
+            (4, C::Named("PCIEX16")),
+            (5, C::Named("VRM MOS")),
+            (6, C::Named("PCH")),
+        ],
+    },
+    // gigabyte-it87-amd.conf:1330; withheld, two derivations disagree: in0, in1, in2, in3, in4, in5, in6
     Stanza {
         chips: &[("it8689", 0x8006_0607)],
         rails: &[],
@@ -1252,7 +1395,48 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("PCH")),
         ],
     },
-    // gigabyte-it87-amd.conf:1290; withheld, two derivations disagree: in0, in1, in2, in3, in4, in5, in6
+    // gigabyte-it87-amd.conf:1369
+    Stanza {
+        chips: &[
+            ("it8688", 0x8008_090A),
+            ("it8688", 0x800A_090A),
+            ("it8688", 0x8108_090A),
+        ],
+        rails: &[
+            (0, named("CPU Vcore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VCORE SOC", 1.0)),
+            (5, named("CPU VDDP", 1.0)),
+            (6, named("DRAM CH(A/B)", 1.0)),
+        ],
+        fans: &[
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2")),
+            (4, C::Named("SYS_FAN3")),
+            (5, C::Named("CPU_OPT")),
+            (6, C::Unmapped),
+        ],
+        pwms: &[
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2")),
+            (4, C::Named("SYS_FAN3")),
+            (5, C::Named("CPU_OPT")),
+            (6, C::Unmapped),
+        ],
+        temps: &[
+            (1, C::Named("System 1")),
+            (2, C::Named("EC_TEMP1")),
+            (3, C::Named("CPU")),
+            (4, C::Named("PCIEX16")),
+            (5, C::Named("VRM MOS")),
+            (6, C::Named("PCH")),
+        ],
+    },
+    // gigabyte-it87-amd.conf:1369; withheld, two derivations disagree: in0, in1, in2, in3, in4, in5, in6
     Stanza {
         chips: &[
             ("it8689", 0x8008_090A),
@@ -1285,7 +1469,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("PCH")),
         ],
     },
-    // gigabyte-it87-amd.conf:1321
+    // gigabyte-it87-amd.conf:1403
     Stanza {
         chips: &[("it87952", 0x8008_090A)],
         rails: &[
@@ -1315,7 +1499,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:1345; withheld, two derivations disagree: fan4, fan5, pwm4, pwm5
+    // gigabyte-it87-amd.conf:1427; withheld, two derivations disagree: fan4, fan5, pwm4, pwm5
     Stanza {
         chips: &[("it87952", 0x800A_090A)],
         rails: &[
@@ -1344,7 +1528,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:1373
+    // gigabyte-it87-amd.conf:1455
     Stanza {
         chips: &[("it8689", 0x9003_0406)],
         rails: &[
@@ -1381,7 +1565,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-amd.conf:1426
+    // gigabyte-it87-amd.conf:1508
     Stanza {
         chips: &[("it8689", 0x9003_0506)],
         rails: &[
@@ -1418,7 +1602,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOCMOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:1460
+    // gigabyte-it87-amd.conf:1542
     Stanza {
         chips: &[("it8689", 0x9003_0606)],
         rails: &[
@@ -1455,7 +1639,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOCMOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:1517
+    // gigabyte-it87-amd.conf:1603
     Stanza {
         chips: &[("it8696", 0x9004_0507), ("it8696", 0xA004_0507)],
         rails: &[
@@ -1492,7 +1676,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-amd.conf:1553
+    // gigabyte-it87-amd.conf:1639
     Stanza {
         chips: &[("it8689", 0x9004_0606)],
         rails: &[
@@ -1529,7 +1713,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOCMOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:1589
+    // gigabyte-it87-amd.conf:1675
     Stanza {
         chips: &[("it8689", 0x9005_0506)],
         rails: &[
@@ -1566,7 +1750,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-amd.conf:1629
+    // gigabyte-it87-amd.conf:1716
     Stanza {
         chips: &[("it8689", 0x9005_0606)],
         rails: &[
@@ -1603,7 +1787,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOCMOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:1687
+    // gigabyte-it87-amd.conf:1781
     Stanza {
         chips: &[("it8696", 0x9006_0507), ("it8696", 0xA006_0507)],
         rails: &[
@@ -1640,7 +1824,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-amd.conf:1731
+    // gigabyte-it87-amd.conf:1825
     Stanza {
         chips: &[("it8689", 0x9006_0606)],
         rails: &[
@@ -1677,7 +1861,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOCMOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:1779
+    // gigabyte-it87-amd.conf:1873
     Stanza {
         chips: &[
             ("it8689", 0x9008_0909),
@@ -1719,15 +1903,15 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-amd.conf:1816
+    // gigabyte-it87-amd.conf:1910
     Stanza {
         chips: &[("it8792", 0x9008_0909)],
         rails: &[
             (0, R::Unmapped),
             (1, R::Unmapped),
-            (2, named("VDD11 SIO", 1.0)),
+            (2, named("PM VCC18", 1.0)),
             (4, named("CPU VDD 18", 1.0)),
-            (5, R::Unmapped),
+            (5, named("PM VDD1V", 1.0)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
@@ -1748,15 +1932,15 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:1839; withheld, two derivations disagree: fan4, pwm4
+    // gigabyte-it87-amd.conf:1933; withheld, two derivations disagree: fan4, pwm4
     Stanza {
         chips: &[("it8792", 0x9009_0909)],
         rails: &[
             (0, R::Unmapped),
             (1, R::Unmapped),
-            (2, named("VDD11 SIO", 1.0)),
+            (2, named("PM VCC18", 1.0)),
             (4, named("CPU VDD 18", 1.0)),
-            (5, R::Unmapped),
+            (5, named("PM VDD1V", 1.0)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
@@ -1777,15 +1961,15 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:1869; withheld, two derivations disagree: fan4, fan5, pwm4, pwm5
+    // gigabyte-it87-amd.conf:1963; withheld, two derivations disagree: fan4, fan5, pwm4, pwm5
     Stanza {
         chips: &[("it8792", 0x900A_0909), ("it8792", 0x910A_0909)],
         rails: &[
             (0, R::Unmapped),
             (1, R::Unmapped),
-            (2, named("VDD11 SIO", 1.0)),
+            (2, named("PM VCC18", 1.0)),
             (4, named("CPU VDD 18", 1.0)),
-            (5, R::Unmapped),
+            (5, named("PM VDD1V", 1.0)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
@@ -1806,7 +1990,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:1896
+    // gigabyte-it87-amd.conf:1990
     Stanza {
         chips: &[("it8696", 0x9103_0506)],
         rails: &[
@@ -1843,7 +2027,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-amd.conf:1930
+    // gigabyte-it87-amd.conf:2024
     Stanza {
         chips: &[("it8689", 0x9104_0606)],
         rails: &[
@@ -1880,7 +2064,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOCMOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:1964
+    // gigabyte-it87-amd.conf:2060
     Stanza {
         chips: &[("it8696", 0x9204_0606)],
         rails: &[
@@ -1917,7 +2101,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOCMOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:1998
+    // gigabyte-it87-amd.conf:2094
     Stanza {
         chips: &[("it8689", 0x9A0A_0908)],
         rails: &[
@@ -1954,7 +2138,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-amd.conf:2032; withheld, two derivations disagree: fan4, fan5, pwm4, pwm5
+    // gigabyte-it87-amd.conf:2128; withheld, two derivations disagree: fan4, fan5, pwm4, pwm5
     Stanza {
         chips: &[("it87952", 0x9A0A_0908)],
         rails: &[
@@ -1983,7 +2167,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:2059
+    // gigabyte-it87-amd.conf:2155
     Stanza {
         chips: &[("it8689", 0x9A0B_0908)],
         rails: &[
@@ -2020,7 +2204,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-amd.conf:2093; withheld, two derivations disagree: fan4, fan5, fan6, pwm4, pwm5, pwm6
+    // gigabyte-it87-amd.conf:2189; withheld, two derivations disagree: fan4, fan5, fan6, pwm4, pwm5, pwm6
     Stanza {
         chips: &[("it87952", 0x9A0B_0908)],
         rails: &[
@@ -2049,9 +2233,9 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:2122
+    // gigabyte-it87-amd.conf:2218
     Stanza {
-        chips: &[("it8696", 0xA003_0506)],
+        chips: &[("it8696", 0xA003_0506), ("it8689", 0xA003_0506)],
         rails: &[
             (0, named("CPU Vcore", 1.0)),
             (1, named("+3.3V", 1.649)),
@@ -2086,7 +2270,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-amd.conf:2156; withheld, two derivations disagree: fan3, fan5, pwm3, pwm5
+    // gigabyte-it87-amd.conf:2254; withheld, two derivations disagree: fan3, fan5, pwm3, pwm5
     Stanza {
         chips: &[("it8696", 0xA003_0507)],
         rails: &[
@@ -2119,7 +2303,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-amd.conf:2190
+    // gigabyte-it87-amd.conf:2288
     Stanza {
         chips: &[("it8696", 0xA003_0607)],
         rails: &[
@@ -2156,7 +2340,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOCMOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:2224; withheld, two derivations disagree: fan3, fan4, fan5, pwm3, pwm4, pwm5
+    // gigabyte-it87-amd.conf:2322; withheld, two derivations disagree: fan3, fan4, fan5, pwm3, pwm4, pwm5
     Stanza {
         chips: &[("it8696", 0xA004_0607)],
         rails: &[
@@ -2187,7 +2371,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOCMOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:2258
+    // gigabyte-it87-amd.conf:2356
     Stanza {
         chips: &[("it8696", 0xA005_0507)],
         rails: &[
@@ -2224,7 +2408,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-amd.conf:2292
+    // gigabyte-it87-amd.conf:2390
     Stanza {
         chips: &[("it8696", 0xA005_0607)],
         rails: &[
@@ -2261,7 +2445,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOCMOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:2326
+    // gigabyte-it87-amd.conf:2424
     Stanza {
         chips: &[("it8696", 0xA006_0607)],
         rails: &[
@@ -2298,7 +2482,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("VSOCMOS")),
         ],
     },
-    // gigabyte-it87-amd.conf:2397
+    // gigabyte-it87-amd.conf:2494
     Stanza {
         chips: &[
             ("it8696", 0xA008_0908),
@@ -2345,7 +2529,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-amd.conf:2443
+    // gigabyte-it87-amd.conf:2535
     Stanza {
         chips: &[("it87952", 0xA008_0908)],
         rails: &[
@@ -2374,7 +2558,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:2443; withheld, two derivations disagree: temp1
+    // gigabyte-it87-amd.conf:2559; withheld, two derivations disagree: temp1
     Stanza {
         chips: &[("it87952", 0xA308_0908)],
         rails: &[
@@ -2399,7 +2583,7 @@ pub(super) static AMD: &[Stanza] = &[
         ],
         temps: &[(2, C::Named("EC_TEMP2")), (3, C::Named("System 2"))],
     },
-    // gigabyte-it87-amd.conf:2483
+    // gigabyte-it87-amd.conf:2599
     Stanza {
         chips: &[
             ("it8696", 0xA008_090A),
@@ -2442,7 +2626,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-amd.conf:2534
+    // gigabyte-it87-amd.conf:2643
     Stanza {
         chips: &[("it87952", 0xA008_090A), ("it87952", 0xA208_090A)],
         rails: &[
@@ -2471,7 +2655,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:2534; withheld, two derivations disagree: temp1
+    // gigabyte-it87-amd.conf:2670; withheld, two derivations disagree: temp1
     Stanza {
         chips: &[("it87952", 0xA108_090A), ("it87952", 0xA308_090A)],
         rails: &[
@@ -2496,7 +2680,7 @@ pub(super) static AMD: &[Stanza] = &[
         ],
         temps: &[(2, C::Named("EC_TEMP2")), (3, C::Named("System 2"))],
     },
-    // gigabyte-it87-amd.conf:2558; withheld, two derivations disagree: fan4, fan5, pwm4, pwm5
+    // gigabyte-it87-amd.conf:2694; withheld, two derivations disagree: fan4, fan5, pwm4, pwm5
     Stanza {
         chips: &[("it87952", 0xA00A_0908)],
         rails: &[
@@ -2525,7 +2709,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:2591; withheld, two derivations disagree: fan4, fan5, pwm4, pwm5
+    // gigabyte-it87-amd.conf:2721; withheld, two derivations disagree: fan4, fan5, pwm4, pwm5
     Stanza {
         chips: &[("it87952", 0xA00A_090A)],
         rails: &[
@@ -2554,7 +2738,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:2591; withheld, two derivations disagree: fan4, fan5, pwm4, pwm5, temp1
+    // gigabyte-it87-amd.conf:2751; withheld, two derivations disagree: fan4, fan5, pwm4, pwm5, temp1
     Stanza {
         chips: &[("it87952", 0xA10A_090A), ("it87952", 0xA20A_090A)],
         rails: &[
@@ -2579,7 +2763,7 @@ pub(super) static AMD: &[Stanza] = &[
         ],
         temps: &[(2, C::Named("EC_TEMP2")), (3, C::Named("System 2"))],
     },
-    // gigabyte-it87-amd.conf:2618; withheld, two derivations disagree: fan4, fan5, fan6, pwm4, pwm5, pwm6
+    // gigabyte-it87-amd.conf:2778; withheld, two derivations disagree: fan4, fan5, fan6, pwm4, pwm5, pwm6
     Stanza {
         chips: &[("it87952", 0xA00B_090A)],
         rails: &[
@@ -2608,7 +2792,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:2647; withheld, two derivations disagree: fan4, fan5, fan6, fan7, pwm4, pwm5, pwm6, pwm7
+    // gigabyte-it87-amd.conf:2807; withheld, two derivations disagree: fan4, fan5, fan6, fan7, pwm4, pwm5, pwm6, pwm7
     Stanza {
         chips: &[("it87952", 0xA00C_0908)],
         rails: &[
@@ -2637,7 +2821,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:2678; withheld, two derivations disagree: fan4, fan5, fan6, fan7, pwm4, pwm5, pwm6, pwm7
+    // gigabyte-it87-amd.conf:2838; withheld, two derivations disagree: fan4, fan5, fan6, fan7, pwm4, pwm5, pwm6, pwm7
     Stanza {
         chips: &[("it87952", 0xA00C_090A)],
         rails: &[
@@ -2666,7 +2850,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-amd.conf:2712
+    // gigabyte-it87-amd.conf:2872
     Stanza {
         chips: &[("it8696", 0xA103_0507)],
         rails: &[
@@ -2703,7 +2887,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-amd.conf:2747
+    // gigabyte-it87-amd.conf:2907
     Stanza {
         chips: &[("it8696", 0xA104_0507)],
         rails: &[
@@ -2740,7 +2924,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-amd.conf:2781
+    // gigabyte-it87-amd.conf:2942
     Stanza {
         chips: &[("it8696", 0xA106_0507)],
         rails: &[
@@ -2777,7 +2961,7 @@ pub(super) static AMD: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-amd.conf:2815; withheld, two derivations disagree: fan4, fan5, fan6, fan7, pwm4, pwm5, pwm6, pwm7
+    // gigabyte-it87-amd.conf:2976; withheld, two derivations disagree: fan4, fan5, fan6, fan7, pwm4, pwm5, pwm6, pwm7
     Stanza {
         chips: &[("it87952", 0xA10C_0908)],
         rails: &[
@@ -2802,7 +2986,7 @@ pub(super) static AMD: &[Stanza] = &[
             (3, C::Named("SYS_FAN4")),
         ],
         temps: &[
-            (1, C::Named("PCIEX4")),
+            (1, C::Named("PCIEX8")),
             (2, C::Named("EC_TEMP2")),
             (3, C::Named("System 2")),
         ],
@@ -2810,7 +2994,7 @@ pub(super) static AMD: &[Stanza] = &[
 ];
 
 pub(super) static INTEL: &[Stanza] = &[
-    // gigabyte-it87-intel.conf:13
+    // gigabyte-it87-intel.conf:15
     Stanza {
         chips: &[("it8686", 0x1002_0407)],
         rails: &[
@@ -2847,7 +3031,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:48
+    // gigabyte-it87-intel.conf:50
     Stanza {
         chips: &[("it8686", 0x1003_0407)],
         rails: &[
@@ -2884,7 +3068,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:114
+    // gigabyte-it87-intel.conf:126
     Stanza {
         chips: &[("it8686", 0x1004_0607), ("it8686", 0x3004_0607)],
         rails: &[
@@ -2921,7 +3105,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:171
+    // gigabyte-it87-intel.conf:185
     Stanza {
         chips: &[
             ("it8686", 0x1005_0607),
@@ -2962,7 +3146,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:207
+    // gigabyte-it87-intel.conf:221
     Stanza {
         chips: &[("it8792", 0x1005_060B)],
         rails: &[
@@ -2980,7 +3164,7 @@ pub(super) static INTEL: &[Stanza] = &[
         pwms: &[(1, C::Unmapped), (2, C::Unmapped), (3, C::Unmapped)],
         temps: &[(1, C::Unmapped), (2, C::Unmapped), (3, C::Unmapped)],
     },
-    // gigabyte-it87-intel.conf:232
+    // gigabyte-it87-intel.conf:246
     Stanza {
         chips: &[("it8686", 0x1006_090B)],
         rails: &[
@@ -3017,7 +3201,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:266
+    // gigabyte-it87-intel.conf:280
     Stanza {
         chips: &[("it8792", 0x1006_090B)],
         rails: &[
@@ -3047,7 +3231,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:299
+    // gigabyte-it87-intel.conf:313
     Stanza {
         chips: &[
             ("it8686", 0x1008_090B),
@@ -3088,9 +3272,9 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:337
+    // gigabyte-it87-intel.conf:348
     Stanza {
-        chips: &[("it8792", 0x1008_090B), ("it87952", 0x7008_090B)],
+        chips: &[("it8792", 0x1008_090B)],
         rails: &[
             (0, R::Unmapped),
             (1, named("DDRVTT CH(A/B)", 1.0)),
@@ -3118,7 +3302,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:362
+    // gigabyte-it87-intel.conf:373
     Stanza {
         chips: &[("it8686", 0x1108_090B)],
         rails: &[
@@ -3155,7 +3339,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:396
+    // gigabyte-it87-intel.conf:407
     Stanza {
         chips: &[("it8792", 0x1108_090B)],
         rails: &[
@@ -3185,7 +3369,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:421
+    // gigabyte-it87-intel.conf:432
     Stanza {
         chips: &[("it8686", 0x2005_0809)],
         rails: &[
@@ -3222,7 +3406,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:455
+    // gigabyte-it87-intel.conf:466
     Stanza {
         chips: &[("it8792", 0x2005_0809)],
         rails: &[
@@ -3252,7 +3436,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:483
+    // gigabyte-it87-intel.conf:494
     Stanza {
         chips: &[("it8686", 0x2308_090B), ("it8686", 0x2408_090B)],
         rails: &[
@@ -3289,7 +3473,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:520
+    // gigabyte-it87-intel.conf:531
     Stanza {
         chips: &[("it8792", 0x2308_090B), ("it8792", 0x2408_090B)],
         rails: &[
@@ -3319,7 +3503,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:580
+    // gigabyte-it87-intel.conf:604
     Stanza {
         chips: &[("it8686", 0x3002_0407), ("it8686", 0x3102_0407)],
         rails: &[
@@ -3356,7 +3540,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:616
+    // gigabyte-it87-intel.conf:645
     Stanza {
         chips: &[("it8686", 0x3003_0407)],
         rails: &[
@@ -3393,7 +3577,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:654
+    // gigabyte-it87-intel.conf:683
     Stanza {
         chips: &[("it8792", 0x3008_090B), ("it8792", 0x3108_090B)],
         rails: &[
@@ -3423,7 +3607,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:683
+    // gigabyte-it87-intel.conf:712
     Stanza {
         chips: &[("it8686", 0x3105_0607)],
         rails: &[
@@ -3460,7 +3644,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:717
+    // gigabyte-it87-intel.conf:746
     Stanza {
         chips: &[("it8686", 0x3205_0607)],
         rails: &[
@@ -3497,21 +3681,9 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:794
+    // gigabyte-it87-intel.conf:780
     Stanza {
-        chips: &[
-            ("it8686", 0x4002_0407),
-            ("it8686", 0x4003_0307),
-            ("it8686", 0x4003_0407),
-            ("it8686", 0x4004_0607),
-            ("it8686", 0x4005_0607),
-            ("it8686", 0x4006_090B),
-            ("it8686", 0x4008_090A),
-            ("it8686", 0x4008_090B),
-            ("it8686", 0x4103_0607),
-            ("it8686", 0x4106_090B),
-            ("it8686", 0x4204_0607),
-        ],
+        chips: &[("it8688", 0x4002_0407)],
         rails: &[
             (0, named("CPU Vcore", 1.0)),
             (1, named("+3.3V", 1.649)),
@@ -3522,43 +3694,6 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, named("DRAM CH(A/B)", 1.0)),
         ],
         fans: &[
-            (1, C::Unmapped),
-            (2, C::Unmapped),
-            (3, C::Unmapped),
-            (4, C::Unmapped),
-            (5, C::Unmapped),
-            (6, C::Unmapped),
-        ],
-        pwms: &[
-            (1, C::Unmapped),
-            (2, C::Unmapped),
-            (3, C::Unmapped),
-            (4, C::Unmapped),
-            (5, C::Unmapped),
-            (6, C::Unmapped),
-        ],
-        temps: &[
-            (1, C::Unmapped),
-            (2, C::Unmapped),
-            (3, C::Unmapped),
-            (4, C::Unmapped),
-            (5, C::Unmapped),
-            (6, C::Unmapped),
-        ],
-    },
-    // gigabyte-it87-intel.conf:828
-    Stanza {
-        chips: &[("it8688", 0x4002_0407)],
-        rails: &[
-            (0, R::Unmapped),
-            (1, R::Unmapped),
-            (2, R::Unmapped),
-            (3, R::Unmapped),
-            (4, R::Unmapped),
-            (5, R::Unmapped),
-            (6, R::Unmapped),
-        ],
-        fans: &[
             (1, C::Named("CPU_FAN")),
             (2, C::Named("SYS_FAN1")),
             (3, C::Unmapped),
@@ -3583,17 +3718,17 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:859
+    // gigabyte-it87-intel.conf:814
     Stanza {
         chips: &[("it8688", 0x4003_0307)],
         rails: &[
-            (0, R::Unmapped),
-            (1, R::Unmapped),
-            (2, R::Unmapped),
-            (3, R::Unmapped),
-            (4, R::Unmapped),
-            (5, R::Unmapped),
-            (6, R::Unmapped),
+            (0, named("CPU Vcore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VAXG", 1.0)),
+            (5, named("CPU VCCSA", 1.0)),
+            (6, named("DRAM CH(A/B)", 1.0)),
         ],
         fans: &[
             (1, C::Named("CPU_FAN")),
@@ -3617,57 +3752,57 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("CPU")),
             (4, C::Unmapped),
             (5, C::Unmapped),
+            (6, C::Unmapped),
+        ],
+    },
+    // gigabyte-it87-intel.conf:848
+    Stanza {
+        chips: &[("it8688", 0x4003_0407)],
+        rails: &[
+            (0, named("CPU Vcore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VAXG", 1.0)),
+            (5, named("CPU VCCSA", 1.0)),
+            (6, named("DRAM CH(A/B)", 1.0)),
+        ],
+        fans: &[
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2")),
+            (4, C::Unmapped),
+            (5, C::Unmapped),
+            (6, C::Unmapped),
+        ],
+        pwms: &[
+            (1, C::Named("CPU_FAN")),
+            (2, C::Named("SYS_FAN1")),
+            (3, C::Named("SYS_FAN2")),
+            (4, C::Unmapped),
+            (5, C::Unmapped),
+            (6, C::Unmapped),
+        ],
+        temps: &[
+            (1, C::Named("System 1")),
+            (2, C::Named("PCH")),
+            (3, C::Named("CPU")),
+            (4, C::Unmapped),
+            (5, C::Named("VRM MOS")),
             (6, C::Unmapped),
         ],
     },
     // gigabyte-it87-intel.conf:890
     Stanza {
-        chips: &[("it8688", 0x4003_0407)],
-        rails: &[
-            (0, R::Unmapped),
-            (1, R::Unmapped),
-            (2, R::Unmapped),
-            (3, R::Unmapped),
-            (4, R::Unmapped),
-            (5, R::Unmapped),
-            (6, R::Unmapped),
-        ],
-        fans: &[
-            (1, C::Named("CPU_FAN")),
-            (2, C::Named("SYS_FAN1")),
-            (3, C::Named("SYS_FAN2")),
-            (4, C::Unmapped),
-            (5, C::Unmapped),
-            (6, C::Unmapped),
-        ],
-        pwms: &[
-            (1, C::Named("CPU_FAN")),
-            (2, C::Named("SYS_FAN1")),
-            (3, C::Named("SYS_FAN2")),
-            (4, C::Unmapped),
-            (5, C::Unmapped),
-            (6, C::Unmapped),
-        ],
-        temps: &[
-            (1, C::Named("System 1")),
-            (2, C::Named("PCH")),
-            (3, C::Named("CPU")),
-            (4, C::Unmapped),
-            (5, C::Named("VRM MOS")),
-            (6, C::Unmapped),
-        ],
-    },
-    // gigabyte-it87-intel.conf:929
-    Stanza {
         chips: &[("it8688", 0x4004_0607), ("it8688", 0x4204_0607)],
         rails: &[
-            (0, R::Unmapped),
-            (1, R::Unmapped),
-            (2, R::Unmapped),
-            (3, R::Unmapped),
-            (4, R::Unmapped),
-            (5, R::Unmapped),
-            (6, R::Unmapped),
+            (0, named("CPU Vcore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VAXG", 1.0)),
+            (5, named("CPU VCCSA", 1.0)),
+            (6, named("DRAM CH(A/B)", 1.0)),
         ],
         fans: &[
             (1, C::Named("CPU_FAN")),
@@ -3694,17 +3829,17 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:962
+    // gigabyte-it87-intel.conf:926
     Stanza {
         chips: &[("it8688", 0x4005_0607)],
         rails: &[
-            (0, R::Unmapped),
-            (1, R::Unmapped),
-            (2, R::Unmapped),
-            (3, R::Unmapped),
-            (4, R::Unmapped),
-            (5, R::Unmapped),
-            (6, R::Unmapped),
+            (0, named("CPU Vcore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VAXG", 1.0)),
+            (5, named("CPU VCCSA", 1.0)),
+            (6, named("DRAM CH(A/B)", 1.0)),
         ],
         fans: &[
             (1, C::Named("CPU_FAN")),
@@ -3731,17 +3866,17 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:996
+    // gigabyte-it87-intel.conf:963
     Stanza {
         chips: &[("it8688", 0x4006_090B), ("it8688", 0x4106_090B)],
         rails: &[
-            (0, R::Unmapped),
-            (1, R::Unmapped),
-            (2, R::Unmapped),
-            (3, R::Unmapped),
-            (4, R::Unmapped),
-            (5, R::Unmapped),
-            (6, R::Unmapped),
+            (0, named("CPU Vcore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VAXG", 1.0)),
+            (5, named("CPU VCCSA", 1.0)),
+            (6, named("DRAM CH(A/B)", 1.0)),
         ],
         fans: &[
             (1, C::Named("CPU_FAN")),
@@ -3768,7 +3903,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:1036
+    // gigabyte-it87-intel.conf:1006
     Stanza {
         chips: &[
             ("it8792", 0x4006_090B),
@@ -3803,17 +3938,17 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1070
+    // gigabyte-it87-intel.conf:1040
     Stanza {
         chips: &[("it8688", 0x4008_090A), ("it8688", 0x4008_090B)],
         rails: &[
-            (0, R::Unmapped),
-            (1, R::Unmapped),
-            (2, R::Unmapped),
-            (3, R::Unmapped),
-            (4, R::Unmapped),
-            (5, R::Unmapped),
-            (6, R::Unmapped),
+            (0, named("CPU Vcore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VAXG", 1.0)),
+            (5, named("CPU VCCSA", 1.0)),
+            (6, named("DRAM CH(A/B)", 1.0)),
         ],
         fans: &[
             (1, C::Named("CPU_FAN")),
@@ -3840,7 +3975,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:1102
+    // gigabyte-it87-intel.conf:1075
     Stanza {
         chips: &[("it8792", 0x4008_090A)],
         rails: &[
@@ -3870,7 +4005,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1139
+    // gigabyte-it87-intel.conf:1112
     Stanza {
         chips: &[
             ("it8792", 0x4008_090B),
@@ -3904,17 +4039,17 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1164
+    // gigabyte-it87-intel.conf:1137
     Stanza {
         chips: &[("it8688", 0x4103_0607)],
         rails: &[
-            (0, R::Unmapped),
-            (1, R::Unmapped),
-            (2, R::Unmapped),
-            (3, R::Unmapped),
-            (4, R::Unmapped),
-            (5, R::Unmapped),
-            (6, R::Unmapped),
+            (0, named("CPU Vcore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VAXG", 1.0)),
+            (5, named("CPU VCCSA", 1.0)),
+            (6, named("DRAM CH(A/B)", 1.0)),
         ],
         fans: &[
             (1, C::Named("CPU_FAN")),
@@ -3941,7 +4076,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1222
+    // gigabyte-it87-intel.conf:1223
     Stanza {
         chips: &[
             ("it8688", 0x6002_0407),
@@ -3982,7 +4117,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:1263
+    // gigabyte-it87-intel.conf:1266
     Stanza {
         chips: &[("it8688", 0x6003_0407), ("it8689", 0x7003_0407)],
         rails: &[
@@ -4019,7 +4154,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:1301
+    // gigabyte-it87-intel.conf:1304
     Stanza {
         chips: &[("it8688", 0x6004_0407), ("it8689", 0x7004_0407)],
         rails: &[
@@ -4056,7 +4191,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:1353
+    // gigabyte-it87-intel.conf:1356
     Stanza {
         chips: &[("it8688", 0x6004_0607), ("it8689", 0x7004_0607)],
         rails: &[
@@ -4093,7 +4228,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1398
+    // gigabyte-it87-intel.conf:1401
     Stanza {
         chips: &[("it8688", 0x6005_0607), ("it8689", 0x7005_0607)],
         rails: &[
@@ -4130,7 +4265,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1475
+    // gigabyte-it87-intel.conf:1479
     Stanza {
         chips: &[
             ("it8688", 0x6008_090B),
@@ -4182,7 +4317,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:1517
+    // gigabyte-it87-intel.conf:1521
     Stanza {
         chips: &[("it8688", 0x6105_0607), ("it8689", 0x7205_0607)],
         rails: &[
@@ -4219,7 +4354,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1551
+    // gigabyte-it87-intel.conf:1555
     Stanza {
         chips: &[("it8792", 0x6108_090A)],
         rails: &[
@@ -4248,7 +4383,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1581
+    // gigabyte-it87-intel.conf:1585
     Stanza {
         chips: &[("it8792", 0x6208_090B), ("it8792", 0x6508_090B)],
         rails: &[
@@ -4277,7 +4412,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1605
+    // gigabyte-it87-intel.conf:1609
     Stanza {
         chips: &[("it8688", 0x6303_0607)],
         rails: &[
@@ -4314,7 +4449,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1642
+    // gigabyte-it87-intel.conf:1646
     Stanza {
         chips: &[("it8688", 0x6306_090B), ("it8688", 0x6406_090B)],
         rails: &[
@@ -4351,7 +4486,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:1676
+    // gigabyte-it87-intel.conf:1680
     Stanza {
         chips: &[("it8689", 0x7003_0607)],
         rails: &[
@@ -4388,7 +4523,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1711
+    // gigabyte-it87-intel.conf:1715
     Stanza {
         chips: &[("it8689", 0x7006_0607)],
         rails: &[
@@ -4425,13 +4560,43 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1745
+    // gigabyte-it87-intel.conf:1749
+    Stanza {
+        chips: &[("it87952", 0x7008_090B)],
+        rails: &[
+            (0, R::Unmapped),
+            (1, named("DDRVTT CH(A/B)", 1.0)),
+            (2, named("PCH 1.8V", 1.0)),
+            (3, R::Unmapped),
+            (4, named("CPU VCCIO", 1.0)),
+            (5, named("DDRVPP CH(A/B)", 1.649)),
+            (6, R::Unmapped),
+            (7, R::Unmapped),
+            (8, R::Unmapped),
+        ],
+        fans: &[
+            (1, C::Named("SYS_FAN5_PUMP")),
+            (2, C::Named("SYS_FAN6_PUMP")),
+            (3, C::Named("SYS_FAN4")),
+        ],
+        pwms: &[
+            (1, C::Named("SYS_FAN5_PUMP")),
+            (2, C::Named("SYS_FAN6_PUMP")),
+            (3, C::Named("SYS_FAN4")),
+        ],
+        temps: &[
+            (1, C::Named("PCIEX4")),
+            (2, C::Named("EC_TEMP2")),
+            (3, C::Named("System 2")),
+        ],
+    },
+    // gigabyte-it87-intel.conf:1774
     Stanza {
         chips: &[("it87952", 0x7106_090B)],
         rails: &[
             (0, R::Unmapped),
             (1, named("DDRVTT CH(A/B)", 1.0)),
-            (2, named("PCH Core", 1.0)),
+            (2, named("PCH 1.8V", 1.0)),
             (4, named("CPU VCCIO", 1.0)),
             (5, named("DDRVPP CH(A/B)", 1.649)),
             (6, R::Unmapped),
@@ -4449,12 +4614,12 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("SYS_FAN4")),
         ],
         temps: &[
-            (1, C::Named("PCIEX8")),
+            (1, C::Named("PCIEX4")),
             (2, C::Named("EC_TEMP2")),
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1775
+    // gigabyte-it87-intel.conf:1804
     Stanza {
         chips: &[
             ("it87952", 0x7108_090B),
@@ -4464,7 +4629,7 @@ pub(super) static INTEL: &[Stanza] = &[
         rails: &[
             (0, R::Unmapped),
             (1, named("DDRVTT CH(A/B)", 1.0)),
-            (2, named("PCH Core", 1.0)),
+            (2, named("PCH 1.8V", 1.0)),
             (4, named("CPU VCCIO", 1.0)),
             (5, named("DDRVPP CH(A/B)", 1.649)),
             (6, R::Unmapped),
@@ -4487,7 +4652,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1799
+    // gigabyte-it87-intel.conf:1828
     Stanza {
         chips: &[("it87952", 0x710A_090A)],
         rails: &[
@@ -4520,7 +4685,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1833
+    // gigabyte-it87-intel.conf:1862
     Stanza {
         chips: &[
             ("it87952", 0x710A_090B),
@@ -4530,7 +4695,7 @@ pub(super) static INTEL: &[Stanza] = &[
         rails: &[
             (0, R::Unmapped),
             (1, named("DDRVTT CH(A/B)", 1.0)),
-            (2, named("PCH Core", 1.0)),
+            (2, named("PCH 1.8V", 1.0)),
             (4, named("CPU VCCIO", 1.0)),
             (5, named("DDRVPP CH(A/B)", 1.649)),
             (6, R::Unmapped),
@@ -4557,7 +4722,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:1863
+    // gigabyte-it87-intel.conf:1893
     Stanza {
         chips: &[("it8689", 0x8002_0406)],
         rails: &[
@@ -4594,7 +4759,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:1897
+    // gigabyte-it87-intel.conf:1928
     Stanza {
         chips: &[("it8689", 0x8002_0407)],
         rails: &[
@@ -4631,7 +4796,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:1944
+    // gigabyte-it87-intel.conf:1981
     Stanza {
         chips: &[("it8689", 0x8003_0406), ("it8689", 0x9003_0406)],
         rails: &[
@@ -4668,7 +4833,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:2005
+    // gigabyte-it87-intel.conf:2048
     Stanza {
         chips: &[("it8689", 0x8003_0407), ("it8689", 0x9003_0407)],
         rails: &[
@@ -4705,7 +4870,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:2070
+    // gigabyte-it87-intel.conf:2121
     Stanza {
         chips: &[("it8689", 0x8004_0606), ("it8689", 0x9004_0606)],
         rails: &[
@@ -4742,7 +4907,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2134
+    // gigabyte-it87-intel.conf:2187
     Stanza {
         chips: &[("it8689", 0x8004_0607), ("it8689", 0x9004_0607)],
         rails: &[
@@ -4779,7 +4944,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2172
+    // gigabyte-it87-intel.conf:2225
     Stanza {
         chips: &[("it8689", 0x8005_0606)],
         rails: &[
@@ -4795,7 +4960,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (1, C::Named("CPU_FAN")),
             (2, C::Named("SYS_FAN1")),
             (3, C::Named("SYS_FAN2")),
-            (4, C::Named("SYS_FAN3")),
+            (4, C::Named("SYS_FAN3_PUMP")),
             (5, C::Named("CPU_OPT")),
             (6, C::Unmapped),
         ],
@@ -4803,7 +4968,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (1, C::Named("CPU_FAN")),
             (2, C::Named("SYS_FAN1")),
             (3, C::Named("SYS_FAN2")),
-            (4, C::Named("SYS_FAN3")),
+            (4, C::Named("SYS_FAN3_PUMP")),
             (5, C::Named("CPU_OPT")),
             (6, C::Unmapped),
         ],
@@ -4816,7 +4981,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2212
+    // gigabyte-it87-intel.conf:2265
     Stanza {
         chips: &[("it8689", 0x8005_0607)],
         rails: &[
@@ -4853,7 +5018,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2272
+    // gigabyte-it87-intel.conf:2327
     Stanza {
         chips: &[("it8689", 0x8006_0606), ("it8689", 0x9006_0606)],
         rails: &[
@@ -4890,7 +5055,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2330
+    // gigabyte-it87-intel.conf:2386
     Stanza {
         chips: &[("it8689", 0x8006_0607), ("it8689", 0x9006_0607)],
         rails: &[
@@ -4927,7 +5092,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2401
+    // gigabyte-it87-intel.conf:2457
     Stanza {
         chips: &[
             ("it8689", 0x8008_090A),
@@ -4975,7 +5140,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:2440
+    // gigabyte-it87-intel.conf:2496
     Stanza {
         chips: &[("it87952", 0x8008_090A), ("it87952", 0x9108_090A)],
         rails: &[
@@ -5004,7 +5169,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2468
+    // gigabyte-it87-intel.conf:2524
     Stanza {
         chips: &[("it8689", 0x8008_090B), ("it8689", 0x9008_090B)],
         rails: &[
@@ -5041,7 +5206,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:2507
+    // gigabyte-it87-intel.conf:2563
     Stanza {
         chips: &[("it87952", 0x8008_090B), ("it87952", 0x9008_090B)],
         rails: &[
@@ -5070,7 +5235,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2530
+    // gigabyte-it87-intel.conf:2586
     Stanza {
         chips: &[("it87952", 0x800A_0909)],
         rails: &[
@@ -5103,7 +5268,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2557
+    // gigabyte-it87-intel.conf:2613
     Stanza {
         chips: &[("it87952", 0x800A_090A)],
         rails: &[
@@ -5136,7 +5301,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2587
+    // gigabyte-it87-intel.conf:2643
     Stanza {
         chips: &[("it8689", 0x8103_0407), ("it8689", 0x9103_0407)],
         rails: &[
@@ -5173,7 +5338,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:2626
+    // gigabyte-it87-intel.conf:2682
     Stanza {
         chips: &[("it8689", 0x8104_0606), ("it8689", 0x9104_0606)],
         rails: &[
@@ -5210,7 +5375,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2662
+    // gigabyte-it87-intel.conf:2718
     Stanza {
         chips: &[("it8689", 0x8104_0607)],
         rails: &[
@@ -5247,7 +5412,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2696
+    // gigabyte-it87-intel.conf:2752
     Stanza {
         chips: &[("it8689", 0x8105_0607)],
         rails: &[
@@ -5284,7 +5449,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2738
+    // gigabyte-it87-intel.conf:2794
     Stanza {
         chips: &[("it87952", 0x8108_090A), ("it87952", 0x9008_090A)],
         rails: &[
@@ -5313,7 +5478,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2770
+    // gigabyte-it87-intel.conf:2826
     Stanza {
         chips: &[
             ("it87952", 0x810A_090A),
@@ -5350,7 +5515,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2809
+    // gigabyte-it87-intel.conf:2866
     Stanza {
         chips: &[("it8689", 0x9005_0606)],
         rails: &[
@@ -5366,7 +5531,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (1, C::Named("CPU_FAN")),
             (2, C::Named("SYS_FAN1")),
             (3, C::Named("SYS_FAN2A")),
-            (4, C::Named("SYS_FAN3")),
+            (4, C::Named("SYS_FAN3_PUMP")),
             (5, C::Named("CPU_OPT")),
             (6, C::Unmapped),
         ],
@@ -5374,7 +5539,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (1, C::Named("CPU_FAN")),
             (2, C::Named("SYS_FAN1")),
             (3, C::Named("SYS_FAN2A/SYS_FAN2B")),
-            (4, C::Named("SYS_FAN3")),
+            (4, C::Named("SYS_FAN3_PUMP")),
             (5, C::Named("CPU_OPT")),
             (6, C::Unmapped),
         ],
@@ -5387,7 +5552,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2846
+    // gigabyte-it87-intel.conf:2903
     Stanza {
         chips: &[("it8689", 0x9005_0607)],
         rails: &[
@@ -5424,7 +5589,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2880
+    // gigabyte-it87-intel.conf:2937
     Stanza {
         chips: &[("it87952", 0x900A_0909)],
         rails: &[
@@ -5457,16 +5622,16 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2907
+    // gigabyte-it87-intel.conf:2964
     Stanza {
         chips: &[("it8689", 0x9103_0406)],
         rails: &[
-            (0, R::Unmapped),
-            (1, R::Unmapped),
-            (2, R::Unmapped),
-            (3, R::Unmapped),
-            (4, R::Unmapped),
-            (5, R::Unmapped),
+            (0, named("CPU VCore", 1.0)),
+            (1, named("+3.3V", 1.649)),
+            (2, named("+12V", 6.0)),
+            (3, named("+5V", 2.5)),
+            (4, named("CPU VAXG", 1.0)),
+            (5, named("CPU VCCIN AUX", 1.0)),
             (6, R::Unmapped),
         ],
         fans: &[
@@ -5494,7 +5659,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:2939
+    // gigabyte-it87-intel.conf:2999
     Stanza {
         chips: &[("it8689", 0x9105_0606)],
         rails: &[
@@ -5531,7 +5696,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:2974
+    // gigabyte-it87-intel.conf:3034
     Stanza {
         chips: &[("it8689", 0x9106_0606)],
         rails: &[
@@ -5568,7 +5733,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3008
+    // gigabyte-it87-intel.conf:3068
     Stanza {
         chips: &[("it8689", 0x9106_0607)],
         rails: &[
@@ -5605,7 +5770,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3043
+    // gigabyte-it87-intel.conf:3103
     Stanza {
         chips: &[("it8696", 0xA002_0407)],
         rails: &[
@@ -5642,7 +5807,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:3082
+    // gigabyte-it87-intel.conf:3143
     Stanza {
         chips: &[("it8696", 0xA003_0407)],
         rails: &[
@@ -5679,7 +5844,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:3121
+    // gigabyte-it87-intel.conf:3182
     Stanza {
         chips: &[("it8696", 0xA003_0607)],
         rails: &[
@@ -5694,17 +5859,17 @@ pub(super) static INTEL: &[Stanza] = &[
         fans: &[
             (1, C::Named("CPU_FAN")),
             (2, C::Named("SYS_FAN1_PUMP")),
-            (3, C::Named("SYS_FAN2")),
+            (3, C::Unmapped),
             (4, C::Unmapped),
-            (5, C::Unmapped),
+            (5, C::Named("CPU_OPT")),
             (6, C::Unmapped),
         ],
         pwms: &[
             (1, C::Named("CPU_FAN")),
             (2, C::Named("SYS_FAN1_PUMP")),
-            (3, C::Named("SYS_FAN2")),
+            (3, C::Unmapped),
             (4, C::Unmapped),
-            (5, C::Unmapped),
+            (5, C::Named("CPU_OPT")),
             (6, C::Unmapped),
         ],
         temps: &[
@@ -5716,7 +5881,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3167
+    // gigabyte-it87-intel.conf:3229
     Stanza {
         chips: &[("it8696", 0xA004_0607)],
         rails: &[
@@ -5753,7 +5918,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3205
+    // gigabyte-it87-intel.conf:3268
     Stanza {
         chips: &[("it8696", 0xA005_0607)],
         rails: &[
@@ -5790,7 +5955,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3254
+    // gigabyte-it87-intel.conf:3317
     Stanza {
         chips: &[("it8696", 0xA006_0607)],
         rails: &[
@@ -5827,7 +5992,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3307
+    // gigabyte-it87-intel.conf:3370
     Stanza {
         chips: &[
             ("it8696", 0xA008_090B),
@@ -5871,16 +6036,16 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:3342
+    // gigabyte-it87-intel.conf:3405
     Stanza {
         chips: &[("it87952", 0xA008_090B)],
         rails: &[
             (0, R::Unmapped),
             (1, named("CPU VDD2", 1.0)),
             (2, named("PCH 0.82V", 1.0)),
-            (3, named("CPU VCCIO", 1.0)),
-            (4, named("PCH 1.8V", 1.0)),
-            (5, R::Unmapped),
+            (3, R::Unmapped),
+            (4, named("CPU VCCIO", 1.0)),
+            (5, named("PCH 1.8V", 1.0)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
@@ -5901,16 +6066,16 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3367
+    // gigabyte-it87-intel.conf:3430
     Stanza {
         chips: &[("it87952", 0xA009_090B)],
         rails: &[
             (0, R::Unmapped),
             (1, named("CPU VDD2", 1.0)),
             (2, named("PCH 0.82V", 1.0)),
-            (3, named("CPU VCCIO", 1.0)),
-            (4, named("PCH 1.8V", 1.0)),
-            (5, R::Unmapped),
+            (3, R::Unmapped),
+            (4, named("CPU VCCIO", 1.0)),
+            (5, named("PCH 1.8V", 1.0)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
@@ -5933,7 +6098,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3393
+    // gigabyte-it87-intel.conf:3456
     Stanza {
         chips: &[("it8696", 0xA00A_080B)],
         rails: &[
@@ -5970,33 +6135,33 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("EC_TEMP1")),
         ],
     },
-    // gigabyte-it87-intel.conf:3427
+    // gigabyte-it87-intel.conf:3490
     Stanza {
         chips: &[("it87952", 0xA00A_080B)],
         rails: &[
             (0, R::Unmapped),
             (1, named("VCCDHV", 1.0)),
             (2, named("VCCINFAON", 1.0)),
-            (3, named("VCCFAEHV", 1.0)),
-            (4, named("VCCFAFIVRA", 1.0)),
-            (5, R::Unmapped),
+            (3, R::Unmapped),
+            (4, named("VCCFAEHV", 1.0)),
+            (5, named("VCCFAFIVRA", 1.0)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
         ],
         fans: &[
-            (1, C::Named("SYS_FAN5")),
-            (2, C::Named("SYS_FAN6")),
+            (1, C::Named("SYS_FAN5_PUMP")),
+            (2, C::Named("SYS_FAN6_PUMP")),
             (3, C::Named("SYS_FAN4")),
-            (4, C::Named("VRM 1")),
-            (5, C::Named("VRM 2")),
+            (4, C::Named("VRM_FAN1")),
+            (5, C::Named("VRM_FAN2")),
         ],
         pwms: &[
-            (1, C::Named("SYS_FAN5")),
-            (2, C::Named("SYS_FAN6")),
+            (1, C::Named("SYS_FAN5_PUMP")),
+            (2, C::Named("SYS_FAN6_PUMP")),
             (3, C::Named("SYS_FAN4")),
-            (4, C::Named("VRM 1")),
-            (5, C::Named("VRM 2")),
+            (4, C::Named("VRM_FAN1")),
+            (5, C::Named("VRM_FAN2")),
         ],
         temps: &[
             (1, C::Unmapped),
@@ -6004,16 +6169,16 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("VRM MOS2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3455
+    // gigabyte-it87-intel.conf:3518
     Stanza {
         chips: &[("it87952", 0xA00A_090B)],
         rails: &[
             (0, R::Unmapped),
             (1, named("CPU VDD2", 1.0)),
             (2, named("PCH 0.82V", 1.0)),
-            (3, named("CPU VCCIO", 1.0)),
-            (4, named("PCH 1.8V", 1.0)),
-            (5, R::Unmapped),
+            (3, R::Unmapped),
+            (4, named("CPU VCCIO", 1.0)),
+            (5, named("PCH 1.8V", 1.0)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
@@ -6038,16 +6203,16 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3483
+    // gigabyte-it87-intel.conf:3546
     Stanza {
         chips: &[("it87952", 0xA00B_090B)],
         rails: &[
             (0, R::Unmapped),
             (1, named("CPU VDD2", 1.0)),
             (2, named("PCH 0.82V", 1.0)),
-            (3, named("CPU VCCIO", 1.0)),
-            (4, named("PCH 1.8V", 1.0)),
-            (5, R::Unmapped),
+            (3, R::Unmapped),
+            (4, named("CPU VCCIO", 1.0)),
+            (5, named("PCH 1.8V", 1.0)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
@@ -6069,12 +6234,12 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("DDR_FAN")),
         ],
         temps: &[
-            (1, C::Named("PCIEX8")),
+            (1, C::Named("PCIEX4")),
             (2, C::Named("EC_TEMP2")),
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3513
+    // gigabyte-it87-intel.conf:3576
     Stanza {
         chips: &[("it8696", 0xA102_0407)],
         rails: &[
@@ -6111,7 +6276,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Unmapped),
         ],
     },
-    // gigabyte-it87-intel.conf:3552
+    // gigabyte-it87-intel.conf:3617
     Stanza {
         chips: &[("it8696", 0xA103_0607), ("it8696", 0xA203_0607)],
         rails: &[
@@ -6148,7 +6313,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3587
+    // gigabyte-it87-intel.conf:3651
     Stanza {
         chips: &[("it8698", 0xA104_0607)],
         rails: &[
@@ -6185,7 +6350,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3624
+    // gigabyte-it87-intel.conf:3688
     Stanza {
         chips: &[("it8696", 0xA106_0607)],
         rails: &[
@@ -6222,28 +6387,28 @@ pub(super) static INTEL: &[Stanza] = &[
             (6, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3660
+    // gigabyte-it87-intel.conf:3724
     Stanza {
         chips: &[("it87952", 0xA108_090B)],
         rails: &[
             (0, R::Unmapped),
             (1, named("CPU VDD2", 1.0)),
             (2, named("PCH 0.82V", 1.0)),
-            (3, named("CPU VCCIO", 1.0)),
-            (4, named("PCH 1.8V", 1.0)),
-            (5, R::Unmapped),
+            (3, R::Unmapped),
+            (4, named("CPU VCCIO", 1.0)),
+            (5, named("PCH 1.8V", 1.0)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
         ],
         fans: &[
-            (1, C::Named("FAN5_PUMP")),
-            (2, C::Named("FAN6_PUMP")),
+            (1, C::Named("SYS_FAN5_PUMP")),
+            (2, C::Named("SYS_FAN6_PUMP")),
             (3, C::Named("SYS_FAN4")),
         ],
         pwms: &[
-            (1, C::Named("FAN5_PUMP")),
-            (2, C::Named("FAN6_PUMP")),
+            (1, C::Named("SYS_FAN5_PUMP")),
+            (2, C::Named("SYS_FAN6_PUMP")),
             (3, C::Named("SYS_FAN4")),
         ],
         temps: &[
@@ -6252,16 +6417,16 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("System 2")),
         ],
     },
-    // gigabyte-it87-intel.conf:3684
+    // gigabyte-it87-intel.conf:3748
     Stanza {
         chips: &[("it87952", 0xA10A_090B)],
         rails: &[
             (0, R::Unmapped),
             (1, named("CPU VDD2", 1.0)),
             (2, named("PCH 0.82V", 1.0)),
-            (3, named("CPU VCCIO", 1.0)),
-            (4, named("PCH 1.8V", 1.0)),
-            (5, R::Unmapped),
+            (3, R::Unmapped),
+            (4, named("CPU VCCIO", 1.0)),
+            (5, named("PCH 1.8V", 1.0)),
             (6, R::Unmapped),
             (7, R::Unmapped),
             (8, R::Unmapped),
@@ -6272,7 +6437,7 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("SYS_FAN4")),
             (4, C::Named("SYS_FAN7_PUMP")),
             (5, C::Named("SYS_FAN8_PUMP")),
-            (6, C::Named("DDR_FAN")),
+            (6, C::Unmapped),
         ],
         pwms: &[
             (1, C::Named("SYS_FAN5_PUMP")),
@@ -6280,10 +6445,10 @@ pub(super) static INTEL: &[Stanza] = &[
             (3, C::Named("SYS_FAN4")),
             (4, C::Named("SYS_FAN7_PUMP")),
             (5, C::Named("SYS_FAN8_PUMP")),
-            (6, C::Named("DDR_FAN")),
+            (6, C::Unmapped),
         ],
         temps: &[
-            (1, C::Named("PCIEX4")),
+            (1, C::Named("PCIEX8")),
             (2, C::Named("EC_TEMP2")),
             (3, C::Named("System 2")),
         ],
@@ -6511,6 +6676,7 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
     (
         0x1002_0507,
         &[
+            "A320M-S2H V2",
             "GA-A320M-D2P",
             "GA-A320M-DS2",
             "GA-A320M-H",
@@ -6537,11 +6703,17 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
     ),
     (
         0x1004_0607,
-        &["GA-A320-DS3", "GA-AB350M-D3H", "GA-AX370-GAMING"],
+        &[
+            "AB350-Gaming",
+            "GA-A320-DS3",
+            "GA-AB350M-D3H",
+            "GA-AX370-GAMING",
+        ],
     ),
     (
         0x1005_0607,
         &[
+            "AB350-Gaming 3",
             "GA-AX370-GAMING 3",
             "GA-AX370-GAMING K3",
             "GA-AX370-GAMING K5",
@@ -6549,7 +6721,8 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
     ),
     (0x1008_090B, &["GA-AX370-GAMING 5", "GA-AX370-GAMING K7"]),
     (0x2008_090D, &["X399 AORUS GAMING 7", "X399 AORUS PRO"]),
-    (0x2108_090D, &["X399 AORUS XTREME", "X399 DESIGNARE EX"]),
+    (0x2108_090D, &["X399 DESIGNARE EX"]),
+    (0x2208_090D, &["X399 AORUS XTREME"]),
     (
         0x3002_0507,
         &[
@@ -6569,7 +6742,15 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
         &["X470 AORUS GAMING 7 WIFI", "X470 AORUS GAMING 7 WIFI-50"],
     ),
     (0x3102_0507, &["B450 I AORUS PRO WIFI"]),
-    (0x3103_0507, &["B450 AORUS M"]),
+    (
+        0x3103_0507,
+        &[
+            "B450 AORUS M",
+            "B450M D3HP",
+            "B450M D3HP WIFI6E",
+            "B450M H ARGB",
+        ],
+    ),
     (0x3104_0607, &["B450 AORUS ELITE", "B450 AORUS ELITE V2"]),
     (0x3105_0607, &["B450 AORUS PRO", "B450 AORUS PRO WIFI"]),
     (
@@ -6627,6 +6808,24 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
         ],
     ),
     (
+        0x6006_0507,
+        &[
+            "B550 X EAGLE",
+            "B550 X EAGLE WIFI6E",
+            "B550 X GAMING",
+            "B550 X GAMING WIFI7",
+        ],
+    ),
+    (
+        0x6006_0607,
+        &[
+            "B550 X EAGLE",
+            "B550 X EAGLE WIFI6E",
+            "B550 X GAMING",
+            "B550 X GAMING WIFI7",
+        ],
+    ),
+    (
         0x6008_090B,
         &[
             "B550 AORUS PRO",
@@ -6637,7 +6836,7 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
             "B550 VISION D-P",
         ],
     ),
-    (0x6102_0507, &["B550M K"]),
+    (0x6102_0507, &["B550M K", "B550M K WIFI6E"]),
     (
         0x6103_0507,
         &[
@@ -6653,15 +6852,30 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
         ],
     ),
     (
+        0x6104_0507,
+        &[
+            "B550M C",
+            "B550M DS3H AC R2",
+            "B550M DS3H R2",
+            "B550M GAMING X",
+            "B550M GAMING X WIFI6",
+            "B550M GAMING X WIFI6E",
+            "B550M X AORUS ELITE",
+            "B550M X AORUS ELITE WIFI7",
+        ],
+    ),
+    (
         0x6105_0607,
         &[
             "B550 AORUS ELITE AX V2",
             "B550 AORUS ELITE AX V3",
             "B550 AORUS ELITE V2",
+            "B550 AORUS ELITE WIFI7",
             "B550 EAGLE",
             "B550 EAGLE WIFI6",
             "B550 GAMING X V2",
             "B550 UD AC(-Y1)",
+            "B550 UD WIFI6E",
             "B550M AORUS PRO-P",
         ],
     ),
@@ -6679,8 +6893,16 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
         ],
     ),
     (0x7005_0607, &["A520 AORUS ELITE"]),
-    (0x7102_0507, &["A520M DS3H V2", "A520M K", "A520M K V2"]),
-    (0x7103_0507, &["A520M H ARGB"]),
+    (
+        0x7102_0507,
+        &[
+            "A520M DS3H V2",
+            "A520M DS3H WIFI6E",
+            "A520M K",
+            "A520M K V2",
+        ],
+    ),
+    (0x7103_0507, &["A520M H ARGB", "A520M S2HP"]),
     (0x7105_0607, &["A520 AORUS ELITE"]),
     (0x8003_0407, &["X570SI AORUS PRO AX"]),
     (
@@ -6723,7 +6945,14 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
     ),
     (
         0x9004_0507,
-        &["B650EM C", "B650EM DS3H WIFI6E", "B650EM FORCE WIFI6E"],
+        &[
+            "B650EM C",
+            "B650EM D2HX SI",
+            "B650EM DS3H WIFI6E",
+            "B650EM FORCE WIFI6E",
+            "B850M D2HX SI",
+            "B850M D2HX SI 5G",
+        ],
     ),
     (0x9004_0606, &["B650M C", "B650M DS3H", "B650M GAMING X AX"]),
     (
@@ -6742,11 +6971,12 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
             "B650 GAMING X",
             "B650 GAMING X AX",
             "B650 GAMING X AX V2",
+            "B650 GAMING X V2",
             "B650 UD AC",
             "B650 UD AX",
         ],
     ),
-    (0x9006_0507, &["B650E EAGLE WIFI6E"]),
+    (0x9006_0507, &["B650E EAGLE", "B650E EAGLE WIFI6E"]),
     (
         0x9006_0606,
         &[
@@ -6781,11 +7011,16 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
             "X670E AORUS XTREME",
         ],
     ),
+    (0x9103_0506, &["B650M D3HX SI"]),
     (0x9104_0606, &["B650I AORUS ULTRA"]),
+    (0x9204_0606, &["A620AM C", "B840M C", "EAGLE 5"]),
     (0x9A0A_0908, &["TRX50 AERO D"]),
     (0x9A0B_0908, &["TRX50 AI TOP"]),
     (0xA003_0506, &["B840M H"]),
-    (0xA003_0507, &["B840M D2H"]),
+    (
+        0xA003_0507,
+        &["B840M D2H", "B840M D2HX SI", "B840M D2HX SI 5G"],
+    ),
     (
         0xA004_0507,
         &[
@@ -6798,6 +7033,7 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
             "B850M AORUS STEALTH ICE",
             "B850M C",
             "B850M D3HP",
+            "B850M D3HX SI",
             "B850M DS3H",
             "B850M DS3H ICE",
             "B850M EAGLE WIFI6E",
@@ -6820,19 +7056,25 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
             "B850 AORUS ELITE WIFI7 ICE",
             "B850 EAGLE ICE",
             "B850 EAGLE WIFI6E",
+            "B850 EAGLE WIFI7",
             "B850 EAGLE WIFI7 ICE",
             "B850 GAMING WIFI6",
+            "B850 GAMING WIFI6E",
+            "B850 GAMING WIFI7",
             "B850 GAMING X WIFI6E",
             "B850M AORUS ELITE",
             "B850M AORUS ELITE WIFI6E",
             "B850M AORUS ELITE WIFI6E ICE",
             "B850M AORUS ELITE WIFI7 ICE-P",
             "B850M AORUS PRO WIFI7",
+            "B850M D5HX SI 5G",
             "X870 EAGLE WIFI7",
             "X870 GAMING WIFI6",
+            "X870 GAMING WIFI7",
             "X870 GAMING X WIFI7",
             "X870E AORUS ELITE WIFI7",
             "X870E AORUS ELITE WIFI7 ICE",
+            "X870E EAGLE WIFI7",
             "X870M AORUS ELITE WIFI7",
             "X870M AORUS ELITE WIFI7 ICE",
         ],
@@ -6847,7 +7089,6 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
             "X870E AORUS ELITE X3D ICE",
             "X870E AORUS PRO X3D",
             "X870E AORUS PRO X3D ICE",
-            "X870E EAGLE WIFI7",
             "X870E EAGLE X3D WIFI7",
         ],
     ),
@@ -6875,7 +7116,7 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
         ],
     ),
     (0xA104_0507, &["B850I AORUS PRO", "X870I AORUS PRO ICE"]),
-    (0xA106_0507, &["B850 AORUS ELITE-P ICE"]),
+    (0xA106_0507, &["B850 AORUS ARI", "B850 AORUS ELITE-P ICE"]),
     (0xA108_090A, &["B850 AI TOP", "X870 AORUS TACHYON ICE"]),
     (0xA10A_090A, &["X870E AORUS XTREME AI TOP"]),
     (0xA10C_0908, &["X870E AORUS XTREME X3D AI TOP"]),
@@ -6892,6 +7133,7 @@ pub(super) static AMD_BOARDS: &[(u32, &[&str])] = &[
         0xA308_0908,
         &["X870E AERO X3D DARK WOOD", "X870E AERO X3D WOOD"],
     ),
+    (0xA308_090A, &["X870 AORUS INFINITY"]),
 ];
 
 pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
@@ -6901,14 +7143,16 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "B365M D3V",
             "GA-B250M-D2V",
             "GA-B250M-D3V",
+            "GA-B250M-DASH",
             "GA-B250M-DS3H",
             "GA-B250M-EVO",
             "GA-B250M-HD3",
+            "GA-H270N-WIFI",
             "GA-Q270M-D3H",
             "GA-Z270N-WIFI",
         ],
     ),
-    (0x1003_0407, &["GA-B250N Pheonix-WIFI", "GA-Z270N-Gaming 5"]),
+    (0x1003_0407, &["GA-B250N-Phoenix WIFI", "GA-Z270N-Gaming 5"]),
     (
         0x1004_0607,
         &[
@@ -6919,9 +7163,15 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "GA-B250M-D3H",
             "GA-B250M-Gaming 3",
             "GA-B250M-Gaming 5",
+            "GA-H270-HD3",
+            "GA-H270-HD3P",
+            "GA-H270M-D3H",
+            "GA-H270M-DS3H",
+            "GA-H270M-Gaming 3",
             "GA-Z270-HD3",
             "GA-Z270-HD3P",
             "GA-Z270M-D3H",
+            "GA-Z270M-D3P",
             "GA-Z270P-D3",
             "GA-Z270X-UD3",
         ],
@@ -6930,9 +7180,11 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
         0x1005_0607,
         &[
             "GA-Gaming B8",
+            "GA-H270-Gaming 3",
             "GA-Z270-Gaming 3",
             "GA-Z270-Gaming K3",
             "GA-Z270-Phoenix Gaming",
+            "GA-Z270MX-Gaming 5",
             "GA-Z270X-DESIGNARE",
             "GA-Z270X-Gaming K5",
             "GA-Z270X-Ultra Gaming",
@@ -6983,8 +7235,15 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "B365M H",
             "B365M HD3",
             "B365M POWER",
+            "GA-H310TN",
+            "GA-H310TN-R2",
+            "GA-IMB310N",
+            "GA-IMB310TN",
+            "GA-IMB310TN-M",
+            "GA-IMB370TN",
             "H310M A",
             "H310M A 2.0",
+            "H310M D2VX-SI 2.0",
             "H310M D3H",
             "H310M D3H 2.0",
             "H310M DS2",
@@ -6992,6 +7251,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "H310M DS2V",
             "H310M DS2V 2.0",
             "H310M DS2V DDR3",
+            "H310M H",
             "H310M H 2.0",
             "H310M HD2",
             "H310M HD2 2.0",
@@ -7001,15 +7261,29 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "H310M S2 2.0",
             "H310M S2H",
             "H310M S2H 2.0",
+            "H310M S2H GSM",
             "H310M S2P",
             "H310M S2P 2.0",
             "H310M S2V",
             "H310M S2V 2.0",
+            "H310N",
+            "H310N 2.0",
+            "Q370M D3H GSM PLUS",
+            "Z370M DS3H",
         ],
     ),
     (
         0x3003_0407,
-        &["B360M DS3H", "B365M DS3H", "B365M DS3H WIFI"],
+        &[
+            "B360M DS3H",
+            "B360N AORUS GAMING WIFI",
+            "B360N GSM",
+            "B360N WIFI",
+            "B365M DS3H",
+            "B365M DS3H WIFI",
+            "H370N WIFI",
+            "Z370N WIFI",
+        ],
     ),
     (
         0x3004_0607,
@@ -7019,6 +7293,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "B360 M AORUS PRO",
             "B360M AORUS GAMING 3",
             "B360M D3H",
+            "B360M D3H GSM",
             "B360M D3P",
             "B365 HD3",
             "B365 M AORUS ELITE",
@@ -7029,9 +7304,12 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "H370M D3H",
             "H370M D3H GSM",
             "H370M DS3H",
+            "P310 D3",
             "Z370 HD3",
             "Z370 HD3-OP",
             "Z370 HD3P",
+            "Z370M AORUS Gaming",
+            "Z370M D3H",
             "Z370P D3",
         ],
     ),
@@ -7050,6 +7328,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
         ],
     ),
     (0x3008_090B, &["Z370 AORUS GAMING 5"]),
+    (0x3102_0407, &["H310MSTX-HD3"]),
     (
         0x3105_0607,
         &[
@@ -7098,6 +7377,8 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "Z390 AORUS XTREME",
         ],
     ),
+    (0x4103_0607, &["C246M-WU4"]),
+    (0x4106_090B, &["C246-WU4"]),
     (0x5008_090A, &["X299X AORUS MASTER", "X299X DESIGNARE 10G"]),
     (0x5108_090A, &["X299X AORUS XTREME WATERFORCE"]),
     (
@@ -7108,16 +7389,30 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "B460M GAMING HD",
             "B460M H",
             "B460M POWER",
+            "B560M DS3H V3",
             "H410M DS2V",
+            "H410M DS2V V2",
+            "H410M DS2V V3",
             "H410M H",
+            "H410M H V2",
+            "H410M H V3",
             "H410M HD3P",
             "H410M S2",
+            "H410M S2 V2",
+            "H410M S2 V3",
             "H410M S2H",
+            "H410M S2H V2",
+            "H410M S2H V3",
         ],
     ),
     (
         0x6003_0407,
-        &["B460M DS3H", "B460M DS3H AC", "H470I AORUS PRO AX"],
+        &[
+            "B460M DS3H",
+            "B460M DS3H AC",
+            "B460M DS3H AC V2",
+            "H470I AORUS PRO AX",
+        ],
     ),
     (0x6004_0407, &["Z490I AORUS ULTRA"]),
     (
@@ -7144,7 +7439,23 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
         ],
     ),
     (0x6008_090B, &["Z490 AORUS PRO AX", "Z490 VISION D"]),
-    (0x6102_0407, &["H470M H", "H470M K"]),
+    (
+        0x6102_0407,
+        &[
+            "H410M H",
+            "H410M H V2",
+            "H410M K",
+            "H410M K 2.0",
+            "H410M S2 V2",
+            "H410M S2H V2",
+            "H470M H",
+            "H470M K",
+            "H510M H V2",
+            "H510M K V2",
+            "H510M S2 V2",
+            "H510M S2H V3",
+        ],
+    ),
     (
         0x6105_0607,
         &["Z490 GAMING X", "Z490 GAMING X AX", "Z490 UD", "Z490 UD AC"],
@@ -7156,18 +7467,27 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "Z490 AORUS MASTER",
             "Z490 AORUS ULTRA",
             "Z490 AORUS ULTRA G2",
+            "Z490 AORUS ULTRA-GU",
             "Z490 AORUS XTREME",
         ],
     ),
+    (0x6303_0607, &["W480M VISION W"]),
     (0x6308_090B, &["W480 VISION D"]),
+    (0x6406_090B, &["W480 VISION W"]),
     (0x6508_090B, &["Z490 AORUS MASTER WATERFORCE"]),
     (
         0x7002_0407,
         &[
             "B560M D2V",
+            "B560M D2VX SI",
             "B560M GAMING HD",
             "B560M H",
+            "B560M H V2",
             "B560M POWER",
+            "H410M DS2V V3",
+            "H410M H V3",
+            "H410M S2 V3",
+            "H410M S2H V3",
             "H510M DS2",
             "H510M DS2V",
             "H510M H",
@@ -7180,7 +7500,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
     ),
     (
         0x7003_0407,
-        &["B560I AORUS PRO AX", "H510M A", "H510M S2H V2"],
+        &["B560I AORUS PRO AX", "H510M A", "H510M S2H", "H510M S2H V2"],
     ),
     (0x7003_0607, &["GA-B560M-D3P"]),
     (0x7004_0407, &["Z590I AORUS ULTRA", "Z590I VISION D"]),
@@ -7218,16 +7538,22 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
     (0x7208_090B, &["Z590 AORUS TACHYON"]),
     (0x720A_090B, &["Z590 AORUS MASTER"]),
     (0x7308_090B, &["Z590 AORUS ULTRA"]),
-    (0x8002_0406, &["H610I", "H610M K", "H610M K V2"]),
-    (0x8002_0407, &["H610M K DDR4"]),
+    (
+        0x8002_0406,
+        &["H610I", "H610M K", "H610M K GEN5", "H610M K V2"],
+    ),
+    (0x8002_0407, &["H610M K DDR4", "H610M K DDR4 GEN5"]),
     (
         0x8003_0406,
         &[
+            "B660M HD3",
+            "B660M HD3P",
             "H610M H",
             "H610M H GEN5",
             "H610M H V2",
             "H610M HD3P",
             "H610M S2",
+            "H610M S2 V2",
             "H610M S2H",
             "H610M S2H V2",
         ],
@@ -7236,9 +7562,13 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
         0x8003_0407,
         &[
             "B660M D2H DDR4",
+            "B660M D2HX SI DDR4",
+            "B660M K DDR4",
             "B660M POWER DDR4",
             "B760M K DDR4",
             "H610I DDR4",
+            "H610M D2VX SI DDR4",
+            "H610M D2VX SI V2 DDR4",
             "H610M D3H DDR4",
             "H610M D3H WIFI DDR4",
             "H610M D3W",
@@ -7311,6 +7641,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "B660M AORUS PRO AX",
             "Z690 AORUS ELITE",
             "Z690 AORUS ELITE AX",
+            "Z690 AORUS ELITE STEALTH",
             "Z690 GAMING X",
         ],
     ),
@@ -7326,6 +7657,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "Z690 AORUS ELITE AX DDR4",
             "Z690 AORUS ELITE AX DDR4 V2",
             "Z690 AORUS ELITE DDR4",
+            "Z690 AORUS ELITE DDR4 V2",
             "Z690 GAMING X DDR4",
             "Z690 GAMING X DDR4 V2",
             "Z690M AORUS ELITE AX DDR4",
@@ -7372,13 +7704,24 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
     (0x810A_090A, &["Z690 AORUS MASTER"]),
     (
         0x9003_0406,
-        &["B760M D", "B760M D2H", "B760M E", "B760M H", "B760M POWER"],
+        &[
+            "B760M D",
+            "B760M D2H",
+            "B760M D2HX LITE SI",
+            "B760M D2HX LITE SI GEN5",
+            "B760M D2HX SI",
+            "B760M E",
+            "B760M H",
+            "B760M POWER",
+        ],
     ),
     (
         0x9003_0407,
         &[
             "B760M D DDR4",
             "B760M D2H DDR4",
+            "B760M D2HX SI DDR4",
+            "B760M D2HX SI DDR4 5G",
             "B760M H DDR4",
             "B760M H V2",
             "B760M K DDR4",
@@ -7391,15 +7734,21 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
         &[
             "B760M AORUS ELITE",
             "B760M AORUS ELITE AX",
+            "B760M AORUS ELITE AX-P",
             "B760M AORUS ELITE GEN5",
             "B760M AORUS ELITE WIFI6E GEN5",
+            "B760M AORUS ELITE WIFI6E-P GEN5",
             "B760M AORUS ELITE X AX",
             "B760M C",
+            "B760M C DDR4",
             "B760M C V2",
             "B760M C V3",
             "B760M D3H",
             "B760M D3HP",
             "B760M D3HP WIFI6",
+            "B760M D3HX SI",
+            "B760M D3HX SI GEN5",
+            "B760M D3HX SI V2",
             "B760M DS3H",
             "B760M DS3H AX",
             "B760M DS3H GEN5",
@@ -7415,11 +7764,14 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "B760M GAMING X AX",
             "B760M GAMING X GEN5",
             "B760M GAMING X WIFI6E GEN5",
+            "B760M YT PIONEER WIFI",
+            "B760M YT PIONEER WIFI PLUS",
         ],
     ),
     (
         0x9004_0607,
         &[
+            "B760M AORUS ARI WIFI6E DDR4",
             "B760M AORUS ELITE AX DDR4",
             "B760M AORUS ELITE DDR4",
             "B760M AORUS ELITE DDR4 GEN5",
@@ -7434,6 +7786,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "B760M GAMING AC DDR4 GEN5",
             "B760M GAMING DDR4",
             "B760M GAMING PLUS WIFI DDR4",
+            "B760M GAMING WIFI6E DDR4 GEN5",
             "B760M GAMING X AX DDR4",
             "B760M GAMING X DDR4",
             "B760M GAMING X DDR4 GEN5",
@@ -7456,6 +7809,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "Z790 UD",
             "Z790 UD AC",
             "Z790 UD AX",
+            "Z790 UD WIFI7",
         ],
     ),
     (
@@ -7483,6 +7837,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "Z790 AORUS ELITE X",
             "Z790 AORUS ELITE X AX",
             "Z790 AORUS ELITE X WIFI7",
+            "Z790 AORUS ELITE X-YM",
             "Z790 GAMING PLUS AX",
             "Z790 GAMING X",
             "Z790 GAMING X AX",
@@ -7536,6 +7891,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
         &[
             "H810M D2HX SI GEN5",
             "H810M GAMING WIFI6",
+            "H810M GAMING WIFI6 GEN5",
             "H810M H",
             "H810M H GEN5",
             "H810M S2H",
@@ -7558,6 +7914,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
         &[
             "B860M C",
             "B860M D3HP",
+            "B860M D3W",
             "B860M DS3H",
             "B860M DS3H WIFI6E",
             "B860M EAGLE",
@@ -7579,6 +7936,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
             "B860 EAGLE WIFI6E",
             "Z890 UD",
             "Z890 UD WIFI6E",
+            "Z890 UD WIFI7",
         ],
     ),
     (
@@ -7614,7 +7972,7 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
     (0xA00A_090B, &["Z890 AORUS MASTER"]),
     (0xA00B_090B, &["Z890 AORUS XTREME AI TOP"]),
     (0xA103_0607, &["B860I AORUS PRO ICE", "Z890I AORUS ULTRA"]),
-    (0xA104_0607, &["Q870M D3H", "Z890M?"]),
+    (0xA104_0607, &["Q870M D3H"]),
     (
         0xA106_0607,
         &[
@@ -7626,5 +7984,13 @@ pub(super) static INTEL_BOARDS: &[(u32, &[&str])] = &[
     ),
     (0xA108_090B, &["W880 AI TOP", "Z890 AERO D", "Z890 AI TOP"]),
     (0xA10A_090B, &["Z890 AORUS MASTER AI TOP"]),
-    (0xA203_0607, &["B860M D2H", "B860M POWER"]),
+    (
+        0xA203_0607,
+        &[
+            "B860M D2H",
+            "B860M D2HX SI",
+            "B860M D2HX SI 5G",
+            "B860M POWER",
+        ],
+    ),
 ];

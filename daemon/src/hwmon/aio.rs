@@ -73,8 +73,8 @@ pub const ROG_RYUJIN_CHIP: &str = "rog_ryujin";
 /// header its 4-pin cable is plugged into or runs at the duty set over USB, and
 /// a `pwm1` write selects USB (`743b4481b611`, in 7.3.5 and 7.4; before it a
 /// `pwm2` write did too). The switch back is `pwm1_enable`, from Linux 7.5
-/// (hwmon-next "hwmon: (asus_rog_ryujin) Add pwm1_enable for the Ryujin III
-/// pump"). Without it nothing hands the pump back: it stays on USB, at the duty
+/// (merged 2026-12-22: "hwmon: (asus_rog_ryujin) Add pwm1_enable for the Ryujin
+/// III pump"). Without it nothing hands the pump back: it stays on USB, at the duty
 /// the daemon's exit floor leaves it (DEC-388), until the cooler loses power.
 /// With it, the generic found-mode hand-back gives it back (DEC-382).
 ///

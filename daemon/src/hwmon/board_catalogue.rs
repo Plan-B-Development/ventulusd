@@ -204,8 +204,8 @@ const SECONDARY_CHIPS: &[&str] = &["it8792", "it87952"];
 /// `bound` are the chip names bound here, canonical or not. Primaries first,
 /// then secondaries, each in name order. Empty for an unknown platform or SIV.
 ///
-/// Checked against the DMI table on every board both name (2026-10-19): 101 of
-/// 103 agree; on the other two (B450 AORUS PRO and its WIFI, SIV `31050607`)
+/// Checked against the DMI table on every board both name (2027-01-01): 102 of
+/// 104 agree; on the other two (B450 AORUS PRO and its WIFI, SIV `31050607`)
 /// the catalogue has no block for the board's fanless IT8792E, so it expects
 /// fewer chips, never more.
 pub fn expected_chips(cpu_vendor: &str, siv: u32, bound: &[&str]) -> Vec<String> {

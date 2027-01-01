@@ -67,7 +67,7 @@ fn is_shared_report_chip(chip_name: &str) -> bool {
 /// * The ASUS ROG Ryujin (`rog_ryujin`, DEC-511): each duty write first fetches
 ///   the cooler's duty report, and a write that moves the Ryujin III's pump
 ///   between its header and USB waits 1 s after the previous such change, then
-///   polls until the report shows it, up to 2 s (hwmon-next, for 7.5): 0.95 to
+///   polls until the report shows it, up to 2 s (from Linux 7.5): 0.95 to
 ///   1.07 s each, measured.
 pub(crate) fn is_slow_write_chip(chip_name: &str) -> bool {
     is_shared_report_chip(chip_name)
@@ -1163,11 +1163,18 @@ impl HwmonPwmController {
                 // two leaves a record that replays as a no-op instead of a
                 // manual-mode header nothing will give back.
                 let original = if self.handback.needs_original(header_id) {
-                    Some(HandBack::from_reading(
+                    let found = HandBack::from_reading(
                         &chip_name,
                         crate::hwmon::handback::read_u8(&*self.writer, ep),
                         crate::hwmon::handback::read_u8(&*self.writer, &pwm_path),
-                    ))
+                    )
+                    // DEC-516: the duty this take is about to overwrite can also
+                    // be the start of the firmware's own curve.
+                    .with_curve_start(crate::hwmon::handback::read_u8(
+                        &*self.writer,
+                        &crate::hwmon::handback::curve_start_path(&pwm_path),
+                    ));
+                    Some(found)
                 } else {
                     None
                 };
@@ -3607,6 +3614,24 @@ mod tests {
         );
     }
 
+    /// [SAFETY] DEC-516, at the call site: the firmware curve's starting duty is
+    /// read before the take overwrites it, and a hand-back restores it. Read
+    /// after the first write it would be the daemon's own duty.
+    #[test]
+    fn a_hand_back_restores_the_curve_start_the_take_overwrote() {
+        let (mut ctrl, sysfs, _cache, lease) = live_controller("2", "70");
+        let start = crate::hwmon::handback::curve_start_path(PWM);
+        sysfs.set(&start, "70");
+        ctrl.set_pwm("h1", 20, &lease).unwrap();
+        sysfs.set(&start, "51"); // the same register on the chip
+        assert_eq!(
+            ctrl.hand_back("h1", &lease).unwrap(),
+            Some(HandBackOutcome::Restored)
+        );
+        assert_eq!(sysfs.get(ENABLE).as_deref(), Some("2"));
+        assert_eq!(sysfs.get(&start).as_deref(), Some("70"));
+    }
+
     /// A firmware reclaim makes the next write take the header again. The first
     /// original must survive that: the reclaimed mode is firmware re-asserting
     /// itself, not what the header was doing before the daemon arrived.
@@ -4875,8 +4900,13 @@ mod tests {
         fn read_file(&self, path: &str) -> Result<String, HwmonError> {
             let v = if path.ends_with("pwm1_enable") {
                 *self.mode.lock()
-            } else {
+            } else if path.ends_with("pwm1") {
                 *self.duty.lock()
+            } else {
+                return Err(HwmonError::ReadError {
+                    path: path.into(),
+                    message: "No such file or directory (os error 2)".into(),
+                });
             };
             Ok(format!("{v}\n"))
         }
