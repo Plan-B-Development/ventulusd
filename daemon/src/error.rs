@@ -35,6 +35,11 @@ pub enum HwmonError {
 
     #[error("write error: {path}: {message}")]
     WriteError { path: String, message: String },
+
+    /// The attribute does not exist: its device is gone, or never had it. Kept
+    /// apart from `ReadError`, which a device that is still there can answer.
+    #[error("not found: {path}")]
+    Missing { path: String },
 }
 
 #[cfg(test)]

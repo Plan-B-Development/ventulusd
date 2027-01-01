@@ -735,9 +735,15 @@ impl FanWriteFailure {
     /// failed, the latest no longer ago than
     /// [`crate::constants::FAN_WRITE_FAILING_STALE_AFTER`].
     pub fn failing(&self, now: Instant) -> bool {
-        self.consecutive >= crate::constants::FAN_WRITE_FAILING_STREAK
-            && now.saturating_duration_since(self.last_failed_at)
-                <= crate::constants::FAN_WRITE_FAILING_STALE_AFTER
+        self.consecutive >= crate::constants::FAN_WRITE_FAILING_STREAK && self.recent(now)
+    }
+
+    /// Whether the engine was still trying, and failing, to write this fan at
+    /// `now`: the latest failure is no older than
+    /// [`crate::constants::FAN_WRITE_FAILING_STALE_AFTER`].
+    pub fn recent(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_failed_at)
+            <= crate::constants::FAN_WRITE_FAILING_STALE_AFTER
     }
 }
 

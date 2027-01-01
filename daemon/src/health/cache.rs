@@ -666,6 +666,33 @@ impl StateCache {
         run.last_failed_at = at;
     }
 
+    /// List hwmon header `id`, with no reading, if `/fans` does not know it
+    /// (`HID-b`): an engine write to it failed at `at`, and `write_failing` needs
+    /// an entry to be reported on. A header whose device went while nothing
+    /// commanded it has already been evicted.
+    ///
+    /// Only for a header the controller has: a profile can also name one that
+    /// was never on this machine, and that is not a fan.
+    pub fn list_unreadable_hwmon_fan(&self, id: &str, at: Instant) {
+        if self.inner.read().hwmon_fans.contains_key(id) {
+            return;
+        }
+        self.inner
+            .write()
+            .hwmon_fans
+            .entry(id.to_string())
+            .or_insert_with(|| HwmonFanState {
+                id: id.to_string(),
+                rpm: None,
+                last_commanded_pwm: None,
+                pwm_readback_pct: None,
+                pwm_commanded_pct: None,
+                updated_at: at,
+                alarm: None,
+                pwm_enable_mode: None,
+            });
+    }
+
     /// Record that hwmon header `id` was already in manual mode when the daemon
     /// first took it (`found_in_manual_mode`). Never undone while the daemon
     /// runs, like the hand-back original it mirrors.
@@ -1810,14 +1837,21 @@ impl StateCache {
     /// distinguishes a header still being read from one that has gone silent.
     ///
     /// Both writers refresh `updated_at`: the poll loop on a successful read, and
-    /// `HwmonPwmController::set_pwm` on every engine write (it reads the header's
-    /// own RPM). So an entry is evicted only when *neither* has touched it —
-    /// which is exactly the frozen-forever state this exists to remove, and is why
-    /// an actively-commanded fan cannot be evicted from under a running profile.
+    /// `HwmonPwmController::set_pwm` on every engine write that lands (it reads
+    /// the header's own RPM). So an entry goes stale only when *neither* has
+    /// touched it — which is exactly the frozen-forever state this exists to
+    /// remove.
     ///
-    /// Nothing on the control or safety path consumes this map — the engine reads
-    /// headers from `HwmonPwmController`, not from here — so eviction cannot
-    /// affect fan control. It changes `/fans` and `/poll` only.
+    /// A stale header the engine is still trying to write is kept (`HID-b`),
+    /// because its entry is what carries `write_failing`: evicting it would
+    /// take the fault off `/fans` about two seconds after it appeared. What was
+    /// READ from it is blanked, so nothing stale is published and no stall is
+    /// judged. It goes once the writes land or stop
+    /// ([`FanWriteFailure::recent`]).
+    ///
+    /// Eviction and blanking cannot change a fan command: the engine takes its
+    /// headers from `HwmonPwmController`, and the one thing it reads here, the
+    /// pump-stall tach, it already ignores once stale.
     pub fn retain_fresh_hwmon_fans(&self, max_age: std::time::Duration) {
         let now = Instant::now();
         // Fast path, mirroring `retain_sensors`: the steady-state tick evicts
@@ -1843,10 +1877,29 @@ impl StateCache {
         {
             return;
         }
-        let mut state = self.inner.write();
-        state
-            .hwmon_fans
-            .retain(|_, f| now.saturating_duration_since(f.updated_at) <= max_age);
+        let mut guard = self.inner.write();
+        let state = &mut *guard;
+        let failures = &state.fan_write_failures;
+        let reconciliation = &mut state.hwmon_duty_reconciliation;
+        state.hwmon_fans.retain(|id, f| {
+            if now.saturating_duration_since(f.updated_at) <= max_age {
+                return true;
+            }
+            if !failures.get(id).is_some_and(|run| run.recent(now)) {
+                return false;
+            }
+            f.rpm = None;
+            f.alarm = None;
+            f.pwm_enable_mode = None;
+            f.pwm_readback_pct = None;
+            // Either producer may have set it; only the command still stands.
+            f.last_commanded_pwm = f.pwm_commanded_pct;
+            // `duty_not_holding` is a verdict on readbacks there are no more of.
+            if let Some(r) = reconciliation.get_mut(id) {
+                r.not_holding = false;
+            }
+            true
+        });
     }
 
     pub fn retain_sensors(&self, live: &HashSet<String>) {
@@ -2529,6 +2582,72 @@ mod tests {
             "a newly-created entry is not stale — there is no older reading to \
              misrepresent"
         );
+    }
+
+    /// [SAFETY] `HID-b`: a stale header whose writes are failing stays listed, or
+    /// `write_failing` has nothing to be reported on — with the command, and
+    /// nothing that was read from a device that no longer answers. It goes once
+    /// the engine stops trying.
+    #[test]
+    fn a_stale_fan_is_kept_without_its_readings_while_its_writes_fail() {
+        let cache = StateCache::new();
+        let ago = |s| Instant::now() - Duration::from_secs(s);
+        let frozen = |id: &str| HwmonFanState {
+            id: id.into(),
+            rpm: Some(0),
+            last_commanded_pwm: Some(35),
+            pwm_readback_pct: Some(35),
+            pwm_commanded_pct: Some(60),
+            updated_at: ago(90),
+            alarm: Some(false),
+            pwm_enable_mode: Some(1),
+        };
+        cache.update_hwmon_fans(vec![frozen("failing"), frozen("stopped"), frozen("idle")]);
+        cache.note_fan_write_outcome("failing", false, ago(0));
+        let drift = |not_holding| DutyReconciliation {
+            corrections: 3,
+            not_holding,
+        };
+        cache.set_hwmon_duty_reconciliation("failing", drift(true));
+        cache.note_fan_write_outcome(
+            "stopped",
+            false,
+            ago(crate::constants::FAN_WRITE_FAILING_STALE_AFTER.as_secs() + 1),
+        );
+
+        cache.retain_fresh_hwmon_fans(Duration::from_secs(5));
+
+        let fans = cache.snapshot().hwmon_fans;
+        assert_eq!(fans.keys().collect::<Vec<_>>(), ["failing"]);
+        let kept = &fans["failing"];
+        assert_eq!(
+            (
+                kept.rpm,
+                kept.alarm,
+                kept.pwm_enable_mode,
+                kept.pwm_readback_pct
+            ),
+            (None, None, None, None)
+        );
+        assert_eq!(
+            (kept.pwm_commanded_pct, kept.last_commanded_pwm),
+            (Some(60), Some(60)),
+            "the command stands; the old readback does not"
+        );
+        assert_eq!(
+            cache.snapshot().hwmon_duty_reconciliation["failing"],
+            drift(false),
+            "nor does the verdict drawn from it; the count is since boot"
+        );
+        assert!(
+            kept.updated_at.elapsed() > Duration::from_secs(60),
+            "its age is still that of the last reading"
+        );
+
+        // A write that lands ends the run, and with it the reason to keep it.
+        cache.note_fan_write_outcome("failing", true, Instant::now());
+        cache.retain_fresh_hwmon_fans(Duration::from_secs(5));
+        assert!(cache.snapshot().hwmon_fans.is_empty());
     }
 
     /// OFS-m: an entry nothing refreshes is evicted, and one something DOES

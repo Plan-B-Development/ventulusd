@@ -17,6 +17,10 @@ rename. Version numbers carry on from Control-OFC.
   emergency.
 - **A late round of reads no longer replaces a newer pump speed with an older one,** which could delay
   the response to a stalled pump.
+- **A motherboard or USB fan whose device disappears is now reported.** With a driver unloaded or a
+  cooler unplugged, the daemon went on reporting the fan as controlled until its speed next had to
+  change. It now reports `write_failing` within about three seconds, and keeps the fan in `/fans` for as
+  long as its writes fail instead of dropping it about two seconds later.
 
 ## [5.11.0] — 2027-01-01
 

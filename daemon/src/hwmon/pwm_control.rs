@@ -120,6 +120,8 @@ impl std::fmt::Display for HwmonControlError {
 /// Trait for writing sysfs files (allows mocking in tests).
 pub trait SysfsWriter: Send {
     fn write_file(&mut self, path: &str, value: &str) -> Result<(), HwmonError>;
+    /// [`HwmonError::Missing`] when the file does not exist, which
+    /// [`HwmonPwmController::set_pwm`] tells from a read that failed.
     fn read_file(&self, path: &str) -> Result<String, HwmonError>;
 }
 
@@ -135,9 +137,14 @@ impl SysfsWriter for RealSysfsWriter {
     }
 
     fn read_file(&self, path: &str) -> Result<String, HwmonError> {
-        std::fs::read_to_string(path).map_err(|e| HwmonError::ReadError {
-            path: path.to_string(),
-            message: e.to_string(),
+        std::fs::read_to_string(path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => HwmonError::Missing {
+                path: path.to_string(),
+            },
+            _ => HwmonError::ReadError {
+                path: path.to_string(),
+                message: e.to_string(),
+            },
         })
     }
 }
@@ -214,6 +221,18 @@ enum DriftAction {
     GiveUp { log: bool },
     /// Already given up and still disagreeing: skip the write.
     Hold,
+}
+
+/// What [`HwmonPwmController::check_steady_duty`] found on a tick that would
+/// otherwise coalesce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SteadyDuty {
+    /// Skip the write.
+    Skip,
+    /// Write the duty again, as a correction (DEC-406).
+    Correct,
+    /// The duty file no longer exists: the header's device is gone.
+    Gone,
 }
 
 /// Decide a coalesced tick from its readback (DEC-406). Pure, so the state
@@ -1117,12 +1136,23 @@ impl HwmonPwmController {
         // it recorded that writer's RPM under the duty the diagnostic asked for.
         // It is written unconditionally, and (being non-reconciling) counts and
         // publishes nothing below.
-        let mode_set = ws.manual_mode_set;
+        let mut mode_set = ws.manual_mode_set;
         let coalescible = reconciles && mode_set && ws.last_commanded_pct == Some(effective_pct);
-        let correcting = coalescible
-            && reconciles
-            && self.duty_drift_rewrite(header_id, effective_pct, &pwm_path);
-        if coalescible && !correcting {
+        let steady =
+            coalescible.then(|| self.check_steady_duty(header_id, effective_pct, &pwm_path));
+        let correcting = steady == Some(SteadyDuty::Correct);
+        if steady == Some(SteadyDuty::Gone) {
+            // [SAFETY] `HID-b`: never report a duty as held by a header that is
+            // not there. Attempt the write instead: it fails with the kernel's
+            // own error, which is what reaches `write_failing`. Forgetting the
+            // mode, as any failed write does, also makes a header that comes
+            // back be taken again rather than coalesced against.
+            mode_set = false;
+            if let Some(ws) = self.write_state.get_mut(header_id) {
+                ws.manual_mode_set = false;
+            }
+        }
+        if steady == Some(SteadyDuty::Skip) {
             let now = Instant::now();
             let rpm = rpm_path.as_ref().and_then(|p| {
                 self.writer
@@ -1520,8 +1550,12 @@ impl HwmonPwmController {
     }
 
     /// Read `pwm_path` back on a coalesced engine tick and decide whether to
-    /// write the duty again (DEC-406, `PTR-g`). `true` = write it: the caller
-    /// falls through to the normal write path, which counts it.
+    /// write the duty again (DEC-406, `PTR-g`). On anything but
+    /// [`SteadyDuty::Skip`] the caller falls through to the normal write path,
+    /// which counts a correction.
+    ///
+    /// A duty that exists but cannot be read is unknown, and skipped as before;
+    /// one that no longer exists is [`SteadyDuty::Gone`] and touches no episode.
     ///
     /// Before DEC-406 a coalesced tick skipped the write without looking, so a
     /// second writer's duty stood for as long as the curve output was steady —
@@ -1533,15 +1567,19 @@ impl HwmonPwmController {
     /// `fanN_input` read the coalesce refresh already makes — not the poll's
     /// cached readback, which can be up to a poll interval older than the write
     /// it would be judging.
-    fn duty_drift_rewrite(&mut self, header_id: &str, commanded_pct: u8, pwm_path: &str) -> bool {
-        let readback_pct = self
-            .writer
-            .read_file(pwm_path)
-            .ok()
-            .and_then(|s| s.trim().parse::<u8>().ok())
-            .map(raw_to_percent);
+    fn check_steady_duty(
+        &mut self,
+        header_id: &str,
+        commanded_pct: u8,
+        pwm_path: &str,
+    ) -> SteadyDuty {
+        let readback_pct = match self.writer.read_file(pwm_path) {
+            Ok(s) => s.trim().parse::<u8>().ok().map(raw_to_percent),
+            Err(HwmonError::Missing { .. }) => return SteadyDuty::Gone,
+            Err(_) => None,
+        };
         let Some(ws) = self.write_state.get_mut(header_id) else {
-            return false;
+            return SteadyDuty::Skip;
         };
         let expected_pct = ws.held_pct.unwrap_or(commanded_pct);
         let (action, next) = reconcile_decision(expected_pct, readback_pct, ws.drift);
@@ -1582,7 +1620,10 @@ impl HwmonPwmController {
         if changed {
             self.publish_duty_reconciliation(header_id);
         }
-        matches!(action, DriftAction::Correct { .. })
+        match action {
+            DriftAction::Correct { .. } => SteadyDuty::Correct,
+            _ => SteadyDuty::Skip,
+        }
     }
 
     /// Publish `header_id`'s reconciliation record to the cache (DEC-406).
@@ -3997,7 +4038,7 @@ mod tests {
 
     /// The state machine over one whole episode: three corrections, one give-up,
     /// holds, then recovery — with exactly one WARN-level action for the first
-    /// correction and one for the give-up. The log lines in `duty_drift_rewrite`
+    /// correction and one for the give-up. The log lines in `check_steady_duty`
     /// are a 1:1 match on these actions, so this is where "logs once" is pinned.
     #[test]
     fn a_drift_episode_corrects_three_times_then_gives_up_once() {
@@ -4254,6 +4295,142 @@ mod tests {
         }
         assert_eq!(sysfs.duty_writes(), before);
         assert_eq!(published(&cache), DutyReconciliation::default());
+    }
+
+    // ── `HID-b`: a header whose device is gone ──
+
+    /// One header on real files, so the kernel's own answer for a file that is
+    /// not there is what these tests run on.
+    struct DeviceOnDisk {
+        root: tempfile::TempDir,
+        supports_enable: bool,
+    }
+
+    impl DeviceOnDisk {
+        fn new(supports_enable: bool) -> Self {
+            let d = Self {
+                root: tempfile::tempdir().unwrap(),
+                supports_enable,
+            };
+            d.plug_in("2", 100);
+            d
+        }
+        fn dir(&self) -> std::path::PathBuf {
+            self.root.path().join("hwmon5")
+        }
+        fn plug_in(&self, mode: &str, duty_pct: u8) {
+            std::fs::create_dir(self.dir()).unwrap();
+            std::fs::write(
+                self.dir().join("pwm1"),
+                percent_to_raw(duty_pct).to_string(),
+            )
+            .unwrap();
+            if self.supports_enable {
+                std::fs::write(self.dir().join("pwm1_enable"), mode).unwrap();
+            }
+        }
+        fn unplug(&self) {
+            std::fs::remove_dir_all(self.dir()).unwrap();
+        }
+        fn read(&self, file: &str) -> String {
+            std::fs::read_to_string(self.dir().join(file)).unwrap()
+        }
+        fn controller(&self) -> (HwmonPwmController, String) {
+            let path = |f: &str| self.dir().join(f).to_string_lossy().into_owned();
+            let header = PwmHeaderDescriptor {
+                pwm_path: path("pwm1"),
+                supports_enable: self.supports_enable,
+                enable_path: self.supports_enable.then(|| path("pwm1_enable")),
+                rpm_path: None,
+                ..make_header("h1", "CHA_FAN1", 0)
+            };
+            let mut ctrl = HwmonPwmController::new(
+                vec![header],
+                LeaseManager::new(),
+                Box::new(RealSysfsWriter),
+                Arc::new(StateCache::new()),
+            );
+            let lease = engine_lease(&mut ctrl);
+            (ctrl, lease)
+        }
+    }
+
+    /// The distinction `set_pwm` rests on: absent is not the same as unreadable.
+    #[test]
+    fn a_missing_file_and_an_unreadable_one_are_different_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let read = |p: std::path::PathBuf| RealSysfsWriter.read_file(&p.to_string_lossy());
+        assert!(matches!(
+            read(tmp.path().join("gone/pwm1")),
+            Err(HwmonError::Missing { .. })
+        ));
+        // A directory exists and cannot be read as a file, whoever runs the test.
+        assert!(matches!(
+            read(tmp.path().to_path_buf()),
+            Err(HwmonError::ReadError { .. })
+        ));
+    }
+
+    /// [SAFETY] `HID-b`: a steady command to a header whose device has gone is a
+    /// failure on every tick, with or without a mode switch. Both reads used to
+    /// fail as "nothing wrong", so the write coalesced and returned `Ok` until
+    /// the curve moved.
+    #[test]
+    fn a_steady_command_to_a_header_that_is_gone_fails() {
+        for supports_enable in [true, false] {
+            let device = DeviceOnDisk::new(supports_enable);
+            let (mut ctrl, lease) = device.controller();
+            ctrl.set_pwm("h1", 40, &lease).unwrap();
+            ctrl.set_pwm("h1", 40, &lease)
+                .expect("precondition: a steady command on a live header holds");
+
+            device.unplug();
+            for tick in 1..=3 {
+                let res = ctrl.set_pwm("h1", 40, &lease);
+                assert!(
+                    matches!(res, Err(HwmonControlError::Hardware(_))),
+                    "tick {tick}, mode switch {supports_enable}: {res:?}"
+                );
+            }
+            assert!(
+                !device.dir().exists(),
+                "and nothing was created in its place"
+            );
+            assert_eq!(
+                ctrl.last_commanded_pct("h1"),
+                Some(40),
+                "the duty the emergency floors against is kept"
+            );
+            assert!(
+                ctrl.duty_corrections().is_empty() && ctrl.enable_revert_counts().is_empty(),
+                "a device that left is neither a second writer nor a BIOS reclaim"
+            );
+        }
+    }
+
+    /// [SAFETY] A device back at the same path is taken again by the next steady
+    /// command, and is still given back as FIRST found: a driver that restores
+    /// nothing on unload comes back in our own manual mode, which is not an
+    /// original.
+    #[test]
+    fn a_header_that_comes_back_is_driven_again_and_keeps_its_first_original() {
+        let device = DeviceOnDisk::new(true);
+        let (mut ctrl, lease) = device.controller();
+        ctrl.set_pwm("h1", 40, &lease).unwrap();
+        device.unplug();
+        ctrl.set_pwm("h1", 40, &lease).unwrap_err();
+
+        device.plug_in("0", 70);
+        ctrl.set_pwm("h1", 40, &lease).unwrap();
+        assert_eq!(device.read("pwm1_enable").trim(), PWM_ENABLE_MANUAL);
+        assert_eq!(device.read("pwm1"), percent_to_raw(40).to_string());
+
+        ctrl.hand_back("h1", &lease).unwrap();
+        assert_eq!(
+            device.read("pwm1_enable").trim(),
+            "2",
+            "the mode it had before the daemon's first take"
+        );
     }
 
     /// A diagnostic's `Verify` lease is never reconciled: it gets exactly the duty

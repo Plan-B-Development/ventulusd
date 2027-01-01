@@ -2630,14 +2630,18 @@ impl HwmonBackend {
     /// so this bookkeeping runs on the returned outcomes after the join (mirrors
     /// [`OpenFanBackend::note_outcomes`]).
     fn note_outcomes(&mut self, results: &[(String, Result<(), String>)]) {
+        let headers = self.header_facts();
         for (member_id, res) in results {
             match res {
                 Err(e) => {
                     let streak = self.member_failures.entry(member_id.clone()).or_insert(0);
                     *streak += 1;
                     let n = *streak;
-                    self.cache
-                        .note_fan_write_outcome(member_id, false, std::time::Instant::now());
+                    let now = std::time::Instant::now();
+                    self.cache.note_fan_write_outcome(member_id, false, now);
+                    if headers.contains_key(member_id) {
+                        self.cache.list_unreadable_hwmon_fan(member_id, now);
+                    }
                     if n == 1 {
                         log::warn!("hwmon write failed for {member_id}: {e}");
                     } else if n.is_multiple_of(constants::HWMON_FAIL_SUMMARY_INTERVAL) {
@@ -3100,7 +3104,11 @@ impl SafetyWriteBackend for HwmonBackend {
                 // `write_failing`: a forced write counts like any other. It is
                 // logged above, so it goes to the cache only, never through
                 // `note_outcomes`' log throttle.
-                cache.note_fan_write_outcome(hdr_id, landed, std::time::Instant::now());
+                let now = std::time::Instant::now();
+                cache.note_fan_write_outcome(hdr_id, landed, now);
+                if !landed {
+                    cache.list_unreadable_hwmon_fan(hdr_id, now);
+                }
             }
             if let (Some(m), true) = (&members, give_back) {
                 // `DGN-a`: a header released while the floor forces is
@@ -4801,6 +4809,119 @@ mod tests {
                     message: "not found".into(),
                 })
         }
+    }
+
+    /// An hwmon backend over real files, and the directory its one header is in.
+    fn hwmon_backend_on_disk(id: &str) -> (HwmonBackend, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = |f: &str| tmp.path().join(f).to_string_lossy().into_owned();
+        std::fs::create_dir(tmp.path().join("hwmon5")).unwrap();
+        std::fs::write(path("hwmon5/pwm1"), "128").unwrap();
+        std::fs::write(path("hwmon5/pwm1_enable"), "2").unwrap();
+        std::fs::write(path("hwmon5/fan1_input"), "900").unwrap();
+        let header = PwmHeaderDescriptor {
+            pwm_path: path("hwmon5/pwm1"),
+            enable_path: Some(path("hwmon5/pwm1_enable")),
+            rpm_available: true,
+            rpm_path: Some(path("hwmon5/fan1_input")),
+            ..make_header(id)
+        };
+        let cache = Arc::new(StateCache::new());
+        let ctrl = HwmonPwmController::new(
+            vec![header],
+            LeaseManager::new(),
+            Box::new(crate::hwmon::pwm_control::RealSysfsWriter),
+            cache.clone(),
+        );
+        let be = HwmonBackend::new(Arc::new(Mutex::new(ctrl)), cache).expect("writable header");
+        (be, tmp)
+    }
+
+    fn published_fans(be: &HwmonBackend) -> Vec<crate::api::responses::FanEntry> {
+        crate::api::handlers::build_fan_entries(&be.cache.snapshot(), std::time::Instant::now())
+    }
+
+    /// [SAFETY] `HID-b` from the engine to `/fans`: a header whose device goes
+    /// while its command is steady is reported as `write_failing`, and is still
+    /// reported after the poll loop has given up on reading it.
+    #[tokio::test]
+    async fn a_fan_whose_device_is_gone_is_reported_until_the_engine_stops_trying() {
+        let id = "hwmon:it8696:pwm1";
+        let (mut be, tmp) = hwmon_backend_on_disk(id);
+        for _ in 0..2 {
+            be.apply(&[cmd(id, "hwmon", 55)]).await;
+        }
+        let before = published_fans(&be);
+        assert_eq!(
+            (before[0].rpm, before[0].write_failing),
+            (Some(900), Some(false)),
+            "precondition: a working fan"
+        );
+
+        std::fs::remove_dir_all(tmp.path().join("hwmon5")).unwrap();
+        for _ in 0..constants::FAN_WRITE_FAILING_STREAK {
+            be.apply(&[cmd(id, "hwmon", 55)]).await;
+        }
+        // The poll loop's eviction, with every entry already past its age.
+        be.cache.retain_fresh_hwmon_fans(std::time::Duration::ZERO);
+
+        let fans = published_fans(&be);
+        assert_eq!(fans.len(), 1, "the fan is still listed");
+        assert_eq!(fans[0].write_failing, Some(true));
+        assert_eq!(
+            (fans[0].rpm, fans[0].stall_detected),
+            (None, None),
+            "nothing is claimed about a fan that cannot be read"
+        );
+        assert_eq!(fans[0].pwm_commanded_pct, Some(55));
+    }
+
+    /// `HID-b`: a device that went while nothing commanded it has already left
+    /// `/fans`, so its failing writes must list it again — from a profile's
+    /// write and from the thermal force alike.
+    #[tokio::test]
+    async fn a_fan_evicted_before_its_writes_failed_is_listed_again() {
+        let id = "hwmon:it8696:pwm1";
+        for forced in [false, true] {
+            let (mut be, tmp) = hwmon_backend_on_disk(id);
+            std::fs::remove_dir_all(tmp.path().join("hwmon5")).unwrap();
+            assert!(published_fans(&be).is_empty(), "precondition: not listed");
+
+            for _ in 0..constants::FAN_WRITE_FAILING_STREAK {
+                if forced {
+                    be.force_all_with_floor(100, &[], ForceReach::All).await;
+                } else {
+                    be.apply(&[cmd(id, "hwmon", 55)]).await;
+                }
+            }
+            let fans = published_fans(&be);
+            assert_eq!(
+                fans.iter()
+                    .map(|f| (f.id.as_str(), f.rpm, f.write_failing))
+                    .collect::<Vec<_>>(),
+                [(id, None, Some(true))],
+                "forced: {forced}"
+            );
+        }
+    }
+
+    /// The other side of it: a profile can name a header this machine has never
+    /// had, and a failed write to that must not invent a fan.
+    #[tokio::test]
+    async fn a_header_this_machine_does_not_have_is_never_listed() {
+        let (mut be, _tmp) = hwmon_backend_on_disk("hwmon:it8696:pwm1");
+        let stranger = "hwmon:nct6799:pwm4";
+        for _ in 0..constants::FAN_WRITE_FAILING_STREAK {
+            be.apply(&[cmd(stranger, "hwmon", 55)]).await;
+        }
+        assert!(
+            be.cache
+                .snapshot()
+                .fan_write_failures
+                .contains_key(stranger),
+            "precondition: the write was attempted, and failed"
+        );
+        assert!(published_fans(&be).is_empty());
     }
 
     /// [SAFETY] DEC-406 (`PTR-g`) at the call site, through the engine's own
