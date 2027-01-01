@@ -15,16 +15,20 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Default log filter: this crate at `info`, everything else at `warn`.
 ///
 /// **A bare `"info"` here is a GLOBAL default, and that is the defect this
-/// constant exists to prevent.** `ksni` reaches D-Bus through `zbus`, which logs
-/// its connection handshake and *every dispatched method call* at INFO — raw
-/// message bodies included, as byte arrays. Measured on a live Plasma session
+/// constant exists to prevent.** `ksni` reaches D-Bus through `zbus`, which up to
+/// zbus 5 logged its connection handshake and *every dispatched method call* at
+/// INFO — raw message bodies included, as byte arrays. Measured on a live Plasma session
 /// 2026-09-11: one boot's journal held **11 lines under tag `ventulus-tray`
 /// and none of them were the tray's own**, which makes the two lines an operator
 /// actually needs — an already-running tray, and a profile switch the daemon
 /// refused — unfindable in the noise.
 ///
-/// `warn` rather than `off` for the rest deliberately: a real `zbus` warning is
-/// worth seeing. `RUST_LOG` still overrides the whole thing, as
+/// With ksni 0.4, zbus 6 logs nothing: that now needs its `tracing` feature,
+/// which ksni leaves off. The filter stays so that turning the feature on, here
+/// or upstream, cannot bring the noise back.
+///
+/// `warn` rather than `off` for the rest deliberately: a library's real warning
+/// is worth seeing. `RUST_LOG` still overrides the whole thing, as
 /// ventulus-tray(1) documents.
 ///
 /// The daemon's own `main` carries the same bare-`info` line and is left alone:
@@ -139,7 +143,7 @@ fn main() -> ExitCode {
     // launched at login and can easily win the race against plasmashell
     // registering org.kde.StatusNotifierWatcher; with the default `false` that
     // race makes `spawn()` fail and the icon never appears for the whole
-    // session. With `true`, a missing watcher is routed to `watcher_offline`
+    // session. With `true`, a missing watcher is routed to `tray_unavailable`
     // and ksni registers as soon as the shell is up.
     let handle = match tray.assume_sni_available(true).spawn() {
         Ok(handle) => handle,
@@ -151,11 +155,11 @@ fn main() -> ExitCode {
 
     // ksni runs the service on its own thread. Park here rather than polling:
     // nothing ever unparks us, so this costs no wakeups and no CPU. "Quit tray"
-    // exits the process directly; the `is_closed` check only matters if a
+    // exits the process directly; the `is_stopped` check only matters if a
     // spurious wakeup coincides with the service having shut down.
     loop {
         std::thread::park();
-        if handle.is_closed() {
+        if handle.is_stopped() {
             return ExitCode::SUCCESS;
         }
     }

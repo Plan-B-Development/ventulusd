@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use ksni::menu::{MenuItem, RadioGroup, StandardItem, SubMenu};
+use ksni::menu::{MenuItem, RadioGroup, StandardItem, Submenu};
 
 use ventulus_tray::client::{ClientError, DaemonApi, ProfileSummary, Status};
 use ventulus_tray::launch::{GuiLauncher, LaunchError};
@@ -165,7 +165,7 @@ pub fn top_labels(items: &[MenuItem<VentulusTray>]) -> Vec<String> {
         .iter()
         .map(|item| match item {
             MenuItem::Standard(s) => s.label.clone(),
-            MenuItem::SubMenu(s) => s.label.clone(),
+            MenuItem::Submenu(s) => s.label.clone(),
             MenuItem::Checkmark(c) => c.label.clone(),
             MenuItem::RadioGroup(_) => "<radio>".into(),
             MenuItem::Separator => "<sep>".into(),
@@ -186,9 +186,9 @@ pub fn find_standard<'a>(
 pub fn find_submenu<'a>(
     items: &'a [MenuItem<VentulusTray>],
     label: &str,
-) -> Option<&'a SubMenu<VentulusTray>> {
+) -> Option<&'a Submenu<VentulusTray>> {
     items.iter().find_map(|item| match item {
-        MenuItem::SubMenu(s) if s.label == label => Some(s),
+        MenuItem::Submenu(s) if s.label == label => Some(s),
         _ => None,
     })
 }

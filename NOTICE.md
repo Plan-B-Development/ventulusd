@@ -8,7 +8,7 @@ and which are called out here for transparency:
 
 - **serialport** (4.9.0): **Mozilla Public License 2.0 (MPL-2.0)**.
   <https://github.com/serialport/serialport-rs>
-- **ksni** (0.3.6): **The Unlicense**, used by `ventulus-tray` for the
+- **ksni** (0.4.0): **The Unlicense**, used by `ventulus-tray` for the
   StatusNotifierItem / dbusmenu implementation (DEC-352).
   <https://github.com/iovxw/ksni>
 

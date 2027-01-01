@@ -21,13 +21,12 @@ authors = ["Plan-B-Development <Mitchell.R.Palmer@gmail.com>"]
 # `default` pulls in the `tokio` feature (and `zbus/tokio`); `blocking` adds the
 # synchronous `spawn()`/`Handle` wrappers and is itself dependency-free.
 #
-# Feature choice is load-bearing: `async-io` instead of `tokio` costs 41 new
-# crates against the workspace rather than 28, and mixing runtimes is the
-# precondition for the zbus mixed-runtime panic (z-galaxy/zbus#526). The
-# workspace already carries tokio, so `tokio` is both smaller and safer here.
+# Feature choice is load-bearing: the workspace already carries tokio, so leave
+# ksni's `zruntime` feature off. It would give the tray a second async runtime
+# to choose between. (zbus 6 itself links the `zruntime` crate either way.)
 #
 # Unlicense — a public-domain dedication, allow-listed in deny.toml (DEC-352).
-ksni = { version = "0.3.6", features = ["blocking"] }
+ksni = { version = "0.4.0", features = ["blocking"] }
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }

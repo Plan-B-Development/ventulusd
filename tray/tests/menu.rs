@@ -335,7 +335,7 @@ fn choosing_a_profile_asks_the_daemon_and_then_re_reads_it() {
 
     let items = tray.menu();
     let radio = profile_radio(&items).expect("radio");
-    (radio.select)(&mut tray, 1);
+    (radio.select)(&mut tray, 1, None);
 
     let calls = daemon.calls();
     let activate_at = calls
@@ -374,7 +374,7 @@ fn stopping_profile_control_is_offered_only_while_something_is_active() {
     );
 
     // And it actually calls through when used.
-    (stop.activate)(&mut tray_active);
+    (stop.activate)(&mut tray_active, None);
     assert!(
         active.calls().contains(&"deactivate".to_string()),
         "the item must reach the daemon: {:?}",
@@ -391,9 +391,9 @@ fn left_click_opens_the_gui_and_is_safe_to_repeat() {
     let launcher = RecordingLauncher::new(true);
     let mut tray = make_tray(&daemon, &launcher);
 
-    tray.activate(0, 0);
+    tray.activate(0, 0, None);
     assert_eq!(launcher.launches(), 1);
-    tray.activate(0, 0);
+    tray.activate(0, 0, None);
     assert_eq!(
         launcher.launches(),
         2,
@@ -416,7 +416,7 @@ fn a_missing_gui_disables_the_open_item_and_never_panics() {
     );
 
     // Brief §9: a failed launch must not destabilise the tray.
-    tray.activate(0, 0);
+    tray.activate(0, 0, None);
     assert_eq!(launcher.launches(), 1, "it still tried");
 }
 
@@ -491,7 +491,7 @@ fn a_profile_switch_the_daemon_refuses_is_reported_in_the_menu() {
     // wired menu from an unwired one.
     let items = tray.menu();
     let radio = profile_radio(&items).expect("radio");
-    (radio.select)(&mut tray, 1);
+    (radio.select)(&mut tray, 1, None);
 
     let after = action_error_lines(&tray, &tray.menu());
     assert_eq!(
@@ -525,7 +525,7 @@ fn a_switch_that_succeeds_carries_no_warning_and_clears_an_earlier_one() {
         message: "no such profile".into(),
     }));
     let items = tray.menu();
-    (profile_radio(&items).expect("radio").select)(&mut tray, 1);
+    (profile_radio(&items).expect("radio").select)(&mut tray, 1, None);
     assert_eq!(
         action_error_lines(&tray, &tray.menu()).len(),
         1,
@@ -535,7 +535,7 @@ fn a_switch_that_succeeds_carries_no_warning_and_clears_an_earlier_one() {
     // Now let it through.
     daemon.set_action_result(Ok(()));
     let items = tray.menu();
-    (profile_radio(&items).expect("radio").select)(&mut tray, 1);
+    (profile_radio(&items).expect("radio").select)(&mut tray, 1, None);
 
     let after = action_error_lines(&tray, &tray.menu());
     assert!(
@@ -563,7 +563,7 @@ fn a_refused_stop_is_reported_too() {
     let items = tray.menu();
     let sub = find_submenu(&items, "Profile").expect("submenu");
     let stop = find_standard(&sub.submenu, "Stop profile control").expect("stop item");
-    (stop.activate)(&mut tray);
+    (stop.activate)(&mut tray, None);
 
     let after = action_error_lines(&tray, &tray.menu());
     assert_eq!(after.len(), 1, "a refused stop must say so; got {after:?}");
@@ -593,7 +593,7 @@ fn a_thermal_warning_outranks_a_refused_action_in_the_menu() {
         message: "thermal force-all is active".into(),
     }));
     let items = tray.menu();
-    (profile_radio(&items).expect("radio").select)(&mut tray, 1);
+    (profile_radio(&items).expect("radio").select)(&mut tray, 1, None);
 
     let labels = top_labels(&tray.menu());
     let thermal_at = labels
@@ -644,7 +644,7 @@ fn an_activation_that_timed_out_but_actually_applied_is_not_reported_as_refused(
     daemon.set_status(Ok(status("2.44.1", "normal", Some("balanced"))));
 
     let items = tray.menu();
-    (profile_radio(&items).expect("radio").select)(&mut tray, 1);
+    (profile_radio(&items).expect("radio").select)(&mut tray, 1, None);
 
     // Precondition: the re-read really did land, or this asserts nothing.
     assert_eq!(
@@ -680,7 +680,7 @@ fn a_refusal_names_the_profile_that_is_actually_running() {
         message: "curve references an unknown sensor".into(),
     }));
     let items = tray.menu();
-    (profile_radio(&items).expect("radio").select)(&mut tray, 1);
+    (profile_radio(&items).expect("radio").select)(&mut tray, 1, None);
 
     let after = action_error_lines(&tray, &tray.menu());
     assert_eq!(after.len(), 1, "expected one line; got {after:?}");
@@ -714,7 +714,7 @@ fn a_failed_action_with_no_answer_at_all_claims_nothing_about_the_fans() {
 
     daemon.set_action_result(Err(ClientError::Unavailable("socket gone".into())));
     daemon.set_status(Err(ClientError::Unavailable("socket gone".into())));
-    (stop.activate)(&mut tray);
+    (stop.activate)(&mut tray, None);
 
     // Precondition: the re-read really did fail.
     assert!(
@@ -812,7 +812,7 @@ fn a_pump_line_sits_between_the_thermal_line_and_a_refused_action() {
         message: "thermal force-all is active".into(),
     }));
     let items = tray.menu();
-    (profile_radio(&items).expect("radio").select)(&mut tray, 1);
+    (profile_radio(&items).expect("radio").select)(&mut tray, 1, None);
 
     let labels = top_labels(&tray.menu());
     let at = |needle: &str| {
@@ -829,4 +829,21 @@ fn a_pump_line_sits_between_the_thermal_line_and_a_refused_action() {
         1,
         "the pump line is not an action error"
     );
+}
+
+/// ksni stops the tray service for good when this returns `false`, so a login
+/// that outruns the shell, or a Plasma restart, would lose the icon until the
+/// next login.
+#[test]
+fn the_tray_outlives_a_desktop_that_cannot_show_it() {
+    let daemon = FakeDaemon::unavailable();
+    let launcher = RecordingLauncher::new(true);
+    let tray = make_tray(&daemon, &launcher);
+    for reason in [ksni::Error::NoWatcher, ksni::Error::NoHost] {
+        let shown = format!("{reason:?}");
+        assert!(
+            tray.tray_unavailable(reason),
+            "the tray must keep waiting after {shown}"
+        );
+    }
 }

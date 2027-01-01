@@ -86,7 +86,7 @@ of starting a second copy.
 On Wayland, raising an existing window is subject to the compositor's
 focus-stealing prevention. With KWin's default setting this normally succeeds,
 but the window may instead be marked as demanding attention in the task bar.
-The tray cannot influence this: _Activate_ carries no xdg-activation token.
+The tray does not pass the desktop's activation token on to the GUI.
 
 ## Switching profiles during a thermal event
 
@@ -123,9 +123,7 @@ journalctl --user -u 'app-ventulus\x2dtray@autostart.service'
 ```
 
 By default the tray logs its own messages at _info_ and everything from its
-libraries at _warn_. That is deliberate: the D-Bus stack it uses logs every
-message it dispatches at _info_, which buries the tray's own lines in a journal
-where they are the ones worth reading.
+libraries at _warn_.
 
 To run it by hand with verbose logging, after stopping the unit:
 
@@ -133,11 +131,12 @@ To run it by hand with verbose logging, after stopping the unit:
 RUST_LOG=debug ventulus-tray
 ```
 
-*RUST_LOG* overrides the default completely, so it is also how to get the D-Bus
-internals back when diagnosing a registration problem:
+*RUST_LOG* overrides the default completely. The D-Bus library the tray uses
+logs nothing itself, so to diagnose a registration problem, watch the bus while
+the tray starts:
 
 ```
-RUST_LOG=ventulus_tray=debug,zbus=info ventulus-tray
+busctl --user monitor org.kde.StatusNotifierWatcher
 ```
 
 To disable it permanently, use System Settings → Autostart, which writes a

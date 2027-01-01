@@ -1,6 +1,6 @@
 //! The StatusNotifierItem itself: what the tray shows and what clicking it does.
 
-use ksni::menu::{MenuItem, RadioGroup, RadioItem, StandardItem, SubMenu};
+use ksni::menu::{MenuItem, RadioGroup, RadioItem, StandardItem, Submenu};
 
 use crate::client::{DaemonApi, ProfileSummary, PumpStall, Status};
 use crate::launch::GuiLauncher;
@@ -15,7 +15,7 @@ pub const TRAY_ID: &str = "ventulus-tray";
 /// A `RadioGroup.selected` that matches no option.
 ///
 /// ksni renders the checkmark with `toggle_state: if idx == group.selected`
-/// (ksni-0.3.6 `src/menu.rs:948`), so any out-of-range index simply leaves every
+/// (ksni-0.4.0 `src/menu/mod.rs`), so any out-of-range index simply leaves every
 /// option unchecked. That is exactly what "no profile is active" needs, and
 /// there is no in-band way to say it. Do not "fix" this to 0 — that would put
 /// the checkmark on whichever profile happens to sort first and claim it is
@@ -234,15 +234,15 @@ impl VentulusTray {
         vec![
             RadioGroup {
                 selected,
-                select: Box::new(
-                    move |tray: &mut Self, index: usize| match click_ids.get(index) {
+                select: Box::new(move |tray: &mut Self, index: usize, _token| {
+                    match click_ids.get(index) {
                         Some(id) => {
                             let id = id.clone();
                             tray.activate_profile(&id);
                         }
                         None => log::warn!("profile index {index} is out of range"),
-                    },
-                ),
+                    }
+                }),
                 options,
             }
             .into(),
@@ -251,7 +251,7 @@ impl VentulusTray {
                 label: "Stop profile control".into(),
                 // Only meaningful when something is active.
                 enabled: status.active_profile_id.is_some(),
-                activate: Box::new(|tray: &mut Self| tray.deactivate_profile()),
+                activate: Box::new(|tray: &mut Self, _token| tray.deactivate_profile()),
                 ..Default::default()
             }
             .into(),
@@ -279,7 +279,7 @@ impl ksni::Tray for VentulusTray {
     /// no double-click member — so a double click simply calls this twice.
     /// Opening the GUI must therefore be idempotent, which is what the GUI's
     /// single-instance guard provides.
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         self.open_gui();
     }
 
@@ -318,7 +318,7 @@ impl ksni::Tray for VentulusTray {
 
         items.push(MenuItem::Separator);
         items.push(
-            SubMenu {
+            Submenu {
                 label: "Profile".into(),
                 submenu: self.profile_items(),
                 ..Default::default()
@@ -330,7 +330,7 @@ impl ksni::Tray for VentulusTray {
             StandardItem {
                 label: "Open Ventulus".into(),
                 enabled: self.launcher.is_available(),
-                activate: Box::new(|tray: &mut Self| tray.open_gui()),
+                activate: Box::new(|tray: &mut Self, _token| tray.open_gui()),
                 ..Default::default()
             }
             .into(),
@@ -338,7 +338,7 @@ impl ksni::Tray for VentulusTray {
         items.push(
             StandardItem {
                 label: "Quit tray".into(),
-                activate: Box::new(|tray: &mut Self| (tray.quit)()),
+                activate: Box::new(|tray: &mut Self, _token| (tray.quit)()),
                 ..Default::default()
             }
             .into(),
@@ -346,17 +346,17 @@ impl ksni::Tray for VentulusTray {
         items
     }
 
-    /// Keep running when the shell's watcher disappears — `plasmashell
-    /// --replace` and a Plasma restart both do this, and the watcher comes back
-    /// within seconds. Returning `false` here would make a shell restart
+    /// Keep running while nothing can show the tray — at login before the shell
+    /// is up, and across `plasmashell --replace` or a Plasma restart, where the
+    /// watcher comes back within seconds. Returning `false` here would make either
     /// silently lose the tray until the next login.
-    fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
-        log::info!("status-notifier watcher went offline ({reason:?}); waiting for it to return");
+    fn tray_unavailable(&self, reason: ksni::Error) -> bool {
+        log::info!("the desktop cannot show the tray ({reason}); waiting until it can");
         true
     }
 
-    fn watcher_online(&self) {
-        log::info!("status-notifier watcher is back; re-registering");
+    fn tray_available(&self) {
+        log::info!("the desktop can now show the tray; registered");
     }
 }
 

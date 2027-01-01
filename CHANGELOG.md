@@ -5,6 +5,13 @@ rename. Version numbers carry on from Control-OFC.
 
 ## [Unreleased]
 
+### Security
+
+- **Closed a known way for another program on the desktop bus to make the tray stop answering**
+  (RUSTSEC-2026-0752: `zbus` 5.19.2 → 6.12.0, with `ksni` 0.3.6 → 0.4.0). This also retires three
+  libraries that are no longer maintained (`zvariant`, `zvariant_derive`, `zbus_names`). The tray's
+  menu and actions are the same. The daemon does not use those libraries.
+
 ## [5.10.1] — 2026-12-30
 
 Pairs with `ventulus` >= v2.23.0; ventulus 6.5.1 is the matching GUI release.
